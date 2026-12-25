@@ -9,3 +9,5 @@ dist/
 *.key
 *.mobileprovision
 *.provisionprofile
+Windows/bin/
+Windows/obj/
