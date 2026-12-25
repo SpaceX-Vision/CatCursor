@@ -1,0 +1,11 @@
+.DS_Store
+dist/
+*.app/
+*.zip
+*.dSYM/
+.env*
+*.pem
+*.p12
+*.key
+*.mobileprovision
+*.provisionprofile
