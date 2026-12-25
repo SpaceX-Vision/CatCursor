@@ -5,6 +5,7 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Windows;
@@ -41,6 +42,7 @@ internal sealed class CatWindow : Window
     [DllImport("user32")] static extern bool EnumWindows(EnumWindowsProc callback, IntPtr parameter);
     [DllImport("user32")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder className, int maxCount);
     static readonly int[] SystemCursorIds = {
         32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650, 32651
     };
@@ -70,6 +72,9 @@ internal sealed class CatWindow : Window
     long cachedForeignAt;
     long nextPointerCheck;
     long nextTopmostCheck;
+    long nextWebViewCheck;
+    uint webViewProcessId;
+    IntPtr webViewWindow;
     Process? guard;
 
     [STAThread]
@@ -173,6 +178,8 @@ internal sealed class CatWindow : Window
         await view.EnsureCoreWebView2Async(env);
         if (closing) return;
         var web = view.CoreWebView2;
+        webViewProcessId = (uint)web.BrowserProcessId;
+        EnsureWebViewPassThrough();
         web.Settings.AreDevToolsEnabled = web.Settings.AreDefaultContextMenusEnabled = false;
         web.ProcessFailed += (_, e) => Fail("WebView2 运行异常 " + e.ProcessFailedKind);
         web.WebMessageReceived += (_, e) => Status(e.TryGetWebMessageAsString());
@@ -190,7 +197,7 @@ internal sealed class CatWindow : Window
                 else input(...e.data);
             });
             </script>
-            """ + Script("cat") + Script("yarn") + Script("lick-paw") + Script("ear-scratch") + Script("desktop"));
+            """ + Script("cat") + Script("yarn") + Script("lick-paw") + Script("ear-scratch") + Script("speechless") + Script("desktop"));
     }
 
     void Status(string message)
@@ -222,7 +229,10 @@ internal sealed class CatWindow : Window
             drawn = true;
             if (!test && !hidden && !active.WaitOne(0)) Apply();
         }
-        else if (message.StartsWith("fps ")) tray.Text = "猫猫光标 · " + message;
+        else if (message.StartsWith("fps "))
+        {
+            tray.Text = "猫猫光标 · " + message;
+        }
         else Fail(message);
     }
 
@@ -388,11 +398,46 @@ internal sealed class CatWindow : Window
             else Move(Forms.Cursor.Position);
         }
         if (!hidden && ready && !test) EnsurePointerApplied();
+        if (!hidden && ready && Environment.TickCount64 >= nextWebViewCheck)
+        {
+            nextWebViewCheck = Environment.TickCount64 + 500;
+            EnsureWebViewPassThrough();
+        }
         if (!hidden && ready && !test && Environment.TickCount64 >= nextTopmostCheck)
         {
             nextTopmostCheck = Environment.TickCount64 + 150;
             SetWindowPos(handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
         }
+    }
+
+    void EnsureWebViewPassThrough()
+    {
+        if (webViewProcessId == 0) return;
+        if (webViewWindow != IntPtr.Zero && IsWindowVisible(webViewWindow))
+        {
+            ApplyWebViewPassThrough(webViewWindow);
+            return;
+        }
+        webViewWindow = IntPtr.Zero;
+        EnumWindows((window, _) => {
+            GetWindowThreadProcessId(window, out uint processId);
+            if (processId != webViewProcessId || !IsWindowVisible(window)) return true;
+            var className = new StringBuilder(64);
+            if (GetClassName(window, className, className.Capacity) == 0 ||
+                className.ToString() != "Chrome_WidgetWin_1") return true;
+            webViewWindow = window;
+            ApplyWebViewPassThrough(window);
+            return false;
+        }, IntPtr.Zero);
+    }
+
+    static void ApplyWebViewPassThrough(IntPtr window)
+    {
+        const int extendedStyle = -20;
+        const int transparent = 0x20;
+        int style = GetWindowLong(window, extendedStyle);
+        if ((style & transparent) == 0)
+            SetWindowLong(window, extendedStyle, style | transparent);
     }
 
     bool? DetectSystemHidden()
@@ -642,6 +687,7 @@ internal sealed class CatWindow : Window
         var sleepTest = await view.CoreWebView2.ExecuteScriptAsync(
             "(()=>{setSleepAfter(61);const unchanged=cat._.TUNE.sitAfter===2&&cat._.TUNE.sleepAfter===3;setSleepAfter(5);return unchanged&&cat._.TUNE.sitAfter===2&&cat._.TUNE.sleepAfter===7})()");
         if (sleepTest != "true") throw new Exception("Sleep timer setting failed");
+        await TestSpeechless();
         // Check the composited WPF layer, including its transparent background.
         var layer = new System.Windows.Media.Imaging.RenderTargetBitmap(
             (int)view.ActualWidth, (int)view.ActualHeight, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
@@ -658,5 +704,76 @@ internal sealed class CatWindow : Window
             throw new Exception("System cursor detection failed");
         File.WriteAllText(Path.Combine(folder, "test.log"), result + " visible pixels " + visible);
         Close();
+    }
+
+    async System.Threading.Tasks.Task TestSpeechless()
+    {
+        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
+        double logicalWidth = bounds.Width/dpi.DpiScaleX;
+        double logicalHeight = bounds.Height/dpi.DpiScaleY;
+
+        Point Track(int index)
+        {
+            double left = 50, top = 70, right = logicalWidth-50, bottom = logicalHeight-70;
+            double horizontal = right-left, vertical = bottom-top;
+            double perimeter = 2*(horizontal+vertical);
+            double distance = index*125 % perimeter;
+            double x, y;
+            if (distance < horizontal) { x = left+distance; y = top; }
+            else if (distance < horizontal+vertical) { x = right; y = top+distance-horizontal; }
+            else if (distance < horizontal*2+vertical) { x = right-(distance-horizontal-vertical); y = bottom; }
+            else { x = left; y = bottom-(distance-horizontal*2-vertical); }
+            return new Point(
+                bounds.X + (int)(x*dpi.DpiScaleX),
+                bounds.Y + (int)(y*dpi.DpiScaleY));
+        }
+
+        async System.Threading.Tasks.Task<string> DotPattern()
+        {
+            var value = await view.CoreWebView2.ExecuteScriptAsync(
+                "SpeechlessPreview.holdDotsAt((performance.now()-speechless.started)/1000).map(v=>v>.05?'1':'0').join('')");
+            return value.Trim('"');
+        }
+
+        async System.Threading.Tasks.Task MoveUntilSpeechless()
+        {
+            Send(Track(0), "appear");
+            await System.Threading.Tasks.Task.Delay(250);
+            for (int index = 1; index <= 76; index++)
+            {
+                Send(Track(index), "");
+                await System.Threading.Tasks.Task.Delay(30);
+                if (closing) return;
+            }
+            string active = await view.CoreWebView2.ExecuteScriptAsync("!!speechless&&!speechless.exiting");
+            if (active != "true")
+            {
+                string diagnostic = await view.CoreWebView2.ExecuteScriptAsync(
+                    "JSON.stringify({speed:pointerSpeedAt(performance.now()),lag:lastMove?Math.hypot(lastMove.x-visualX,lastMove.y-visualY):-1,since:catchupFailedSince,state:cat&&cat.state,visual:[visualX,visualY],last:[lastMove&&lastMove.x,lastMove&&lastMove.y]})");
+                throw new Exception("Speechless did not start: " + active + " " + diagnostic);
+            }
+        }
+
+        await view.CoreWebView2.ExecuteScriptAsync("(()=>{stopCat();return true})()");
+        if (closing) return;
+        await MoveUntilSpeechless();
+        string firstDots = await DotPattern();
+        for (int index = 77; index <= 109; index++)
+        {
+            Send(Track(index), "");
+            await System.Threading.Tasks.Task.Delay(30);
+        }
+        string secondDots = await DotPattern();
+        if (firstDots == secondDots) throw new Exception("Speechless dot cycle did not advance: " + firstDots + " " + secondDots);
+        await System.Threading.Tasks.Task.Delay(900);
+        string stopped = await view.CoreWebView2.ExecuteScriptAsync("speechless===null&&catchupFailedSince===null");
+        if (stopped != "true") throw new Exception("Speechless did not exit after stop: " + stopped);
+        await MoveUntilSpeechless();
+        Send(new Point(bounds.X + bounds.Width/2, bounds.Y + bounds.Height/2), "left");
+        string exiting = await view.CoreWebView2.ExecuteScriptAsync("!!speechless&&speechless.exiting");
+        if (exiting != "true") throw new Exception("Speechless did not exit for action: " + exiting);
+        await System.Threading.Tasks.Task.Delay(500);
+        string finished = await view.CoreWebView2.ExecuteScriptAsync("speechless===null");
+        if (finished != "true") throw new Exception("Speechless action transition did not finish: " + finished);
     }
 }

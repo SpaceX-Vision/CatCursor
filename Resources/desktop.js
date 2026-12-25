@@ -8,6 +8,19 @@ let cat, last, lastMove, frame, reported, sleepAfter = 1;
 let grooming, groomTransition = null, groomSettleUntil = 0, groomSitStart = null, groomPlan = [];
 let lastGroomName = null, lastGroomStreak = 0, previousCatState = null;
 let frameCount = 0, started = 0, worst = 0;
+let visualX = 0, visualY = 0, visualReady = false;
+let visualVelocityX = 0, visualVelocityY = 0;
+let speechless = null, catchupFailedSince = null;
+const cursorSamples = [];
+const visualCatchupMax = 2200;
+const visualCatchupEase = .03;
+const catchupLagLimit = 260;
+const catchupSpeedLimit = 1400;
+const catchupFailureMs = 2000;
+const pointerStopSpeed = 80;
+const pointerStopMs = 250;
+const speechlessBlendMs = 400;
+const actionStates = new Set(['purr360','spinFall','roll','meow','stretch','loading','pawLeft','pawRight','pawBoth']);
 const openLayer = document.createElement('canvas');
 const closedLayer = document.createElement('canvas');
 const compositeLayer = document.createElement('canvas');
@@ -33,9 +46,20 @@ function tick(now) {
     const dt = Math.min(.05, Math.max(.001, (now-last)/1000));
     last = now;
     const p = cat.update(dt, now);
-    updateIdleGroom(now, p.state);
-    let pose = p.pose, eyeAmount = 0;
-    if (grooming) {
+    updateSpeechlessState(now, p);
+    if (speechless && !speechless.exiting) {
+        decelerateVisualPosition(speechless, dt);
+    } else {
+        updateVisualPosition(p, dt);
+    }
+    if (!speechless) updateIdleGroom(now, p.state);
+    let pose = p.pose, eyeAmount = 0, deadpanAmount = 0, speechDots = null;
+    if (speechless) {
+        const render = speechlessRenderState(now, p);
+        pose = render.pose;
+        deadpanAmount = render.eyes;
+        speechDots = render.dots;
+    } else if (grooming) {
         const elapsed = (now-grooming.started)/1000;
         if (grooming.name === 'lickPaw') {
             pose = FirstBasedSeatedPreview.poseAt(elapsed);
@@ -49,8 +73,8 @@ function tick(now) {
         pose = CatPose.lerp(groomTransition.from, p.pose, blend);
     }
     // Keep the original world coordinates for the rig, but repaint only the cat.
-    const x = Math.round(p.x)-150, y = Math.round(p.y)-190;
-    canvas.style.transform = 'translate3d('+x+'px,'+y+'px,0)';
+    const x = p.x-150, y = p.y-190;
+    canvas.style.transform = 'translate3d('+(visualX-150)+'px,'+(visualY-190)+'px,0)';
     if (eyeAmount > .01) {
         drawClosedEyeComposite(pose, p, x, y, eyeAmount);
     } else {
@@ -58,14 +82,252 @@ function tick(now) {
         ctx.save();
         ctx.translate(-x,-y);
         CatRig.draw(ctx,pose,{x:p.x,y:p.y,scale:p.scale,view:[0,0,innerWidth,innerHeight]});
+        if (deadpanAmount > .01) drawSpeechlessEyes(ctx, pose, p.scale, deadpanAmount);
         ctx.restore();
     }
+    if (speechDots) drawSpeechDots(pose, p.scale, speechDots, now);
     drawYarn(p,dt,now);
     if (!reported) {
         reported = true;
         webkit.messageHandlers.status.postMessage('drawn');
     }
     frame = requestAnimationFrame(tick);
+}
+
+function updateVisualPosition(p, dt) {
+    if (!visualReady) {
+        visualX = p.x;
+        visualY = p.y;
+        visualVelocityX = visualVelocityY = 0;
+        visualReady = true;
+        return;
+    }
+    if (held) {
+        visualX = p.x;
+        visualY = p.y;
+        visualVelocityX = visualVelocityY = 0;
+        return;
+    }
+    const dx = p.x-visualX, dy = p.y-visualY;
+    const distance = Math.hypot(dx, dy);
+    if (distance < .02) {
+        visualX = p.x;
+        visualY = p.y;
+        visualVelocityX = visualVelocityY = 0;
+        return;
+    }
+    const beforeX = visualX, beforeY = visualY;
+    const visualDt = Math.min(dt, .016);
+    const ease = 1-Math.exp(-visualDt/visualCatchupEase);
+    const fraction = Math.min(ease, visualCatchupMax*visualDt/distance);
+    visualX += dx*fraction;
+    visualY += dy*fraction;
+    visualVelocityX = (visualX-beforeX)/dt;
+    visualVelocityY = (visualY-beforeY)/dt;
+}
+
+function decelerateVisualPosition(state, dt) {
+    const visualDt = Math.min(dt, .016);
+    visualX += state.vx*visualDt;
+    visualY += state.vy*visualDt;
+    const decay = Math.exp(-visualDt/.11);
+    state.vx *= decay;
+    state.vy *= decay;
+    if (Math.abs(state.vx) < 2) state.vx = 0;
+    if (Math.abs(state.vy) < 2) state.vy = 0;
+    visualX = Math.max(0, Math.min(innerWidth, visualX));
+    visualY = Math.max(0, Math.min(innerHeight, visualY));
+}
+
+function smooth01(value) {
+    const amount = Math.max(0, Math.min(1, value));
+    return amount*amount*(3-2*amount);
+}
+
+function recordPointer(x, y, now) {
+    const previousSample = cursorSamples[cursorSamples.length-1];
+    if (!previousSample || previousSample.x !== x || previousSample.y !== y) {
+        cursorSamples.push({x, y, t: now});
+    }
+    while (cursorSamples.length > 2 && now-cursorSamples[0].t > 220) cursorSamples.shift();
+}
+
+function pointerSpeedAt(now) {
+    while (cursorSamples.length > 2 && now-cursorSamples[0].t > 220) cursorSamples.shift();
+    if (cursorSamples.length < 2 || now-cursorSamples[cursorSamples.length-1].t > 120) return 0;
+    let path = 0;
+    for (let index = 1; index < cursorSamples.length; index++) {
+        const before = cursorSamples[index-1], after = cursorSamples[index];
+        path += Math.hypot(after.x-before.x, after.y-before.y);
+    }
+    const duration = cursorSamples[cursorSamples.length-1].t-cursorSamples[0].t;
+    return duration > 16 ? path/(duration/1000) : 0;
+}
+
+function beginSpeechless(now, p) {
+    speechless = {
+        started: now,
+        fromPose: CatClips.tools.clone(p.pose),
+        lastPose: null,
+        exiting: false,
+        exitStarted: 0,
+        exitFromPose: null,
+        stopSince: null,
+        vx: visualVelocityX,
+        vy: visualVelocityY
+    };
+    catchupFailedSince = null;
+    cancelIdleGroom();
+    syncSleepTune();
+}
+
+function requestSpeechlessExit(now) {
+    if (!speechless || speechless.exiting) return;
+    speechless.exiting = true;
+    speechless.exitStarted = now;
+    speechless.exitFromPose = CatClips.tools.clone(speechless.lastPose || speechless.fromPose);
+    catchupFailedSince = null;
+}
+
+function updateSpeechlessState(now, p) {
+    const speed = pointerSpeedAt(now);
+    if (!speechless) {
+        const lag = lastMove ? Math.hypot(lastMove.x-visualX, lastMove.y-visualY) : 0;
+        const cannotCatch = !held && speed > catchupSpeedLimit && lag > catchupLagLimit;
+        if (!cannotCatch) {
+            catchupFailedSince = null;
+            return;
+        }
+        if (catchupFailedSince == null) catchupFailedSince = now;
+        if (now-catchupFailedSince >= catchupFailureMs) beginSpeechless(now, p);
+        return;
+    }
+    if (speechless.exiting) {
+        if (now-speechless.exitStarted >= speechlessBlendMs) {
+            speechless = null;
+            syncSleepTune();
+        }
+        return;
+    }
+    if (actionStates.has(p.state)) {
+        requestSpeechlessExit(now);
+        return;
+    }
+    if (speed < pointerStopSpeed) {
+        if (speechless.stopSince == null) speechless.stopSince = now;
+        if (now-speechless.stopSince >= pointerStopMs) requestSpeechlessExit(now);
+    } else {
+        speechless.stopSince = null;
+    }
+}
+
+function speechlessRenderState(now, p) {
+    const elapsed = (now-speechless.started)/1000;
+    const target = SpeechlessPreview.holdPoseAt(elapsed);
+    const enter = smooth01((now-speechless.started)/speechlessBlendMs);
+    let pose = CatPose.lerp(speechless.fromPose, target, enter);
+    let eyes = SpeechlessPreview.holdExpressionAt(elapsed);
+    let dots = SpeechlessPreview.holdDotsAt(elapsed);
+    if (speechless.exiting) {
+        const exit = smooth01((now-speechless.exitStarted)/speechlessBlendMs);
+        pose = CatPose.lerp(speechless.exitFromPose, p.pose, exit);
+        eyes *= 1-exit;
+        dots = dots.map(amount => amount*(1-exit));
+    }
+    speechless.lastPose = pose;
+    return {pose, eyes, dots};
+}
+
+function eyeProjector(rig, azimuth, elevation) {
+    const radii = [26, 20, 21.5];
+    const sinAz = Math.sin(azimuth), cosAz = Math.cos(azimuth);
+    const cosEl = Math.cos(elevation), sinEl = Math.sin(elevation);
+    let h = sinAz*cosEl, p = sinEl, t = cosAz*cosEl;
+    const scale = 1/Math.hypot(h/radii[0], p/radii[1], t/radii[2]);
+    h *= scale;
+    p *= scale;
+    t *= scale;
+    let nx = h/radii[0]**2, ny = p/radii[1]**2, nz = t/radii[2]**2;
+    const normalLength = Math.hypot(nx, ny, nz) || 1;
+    nx /= normalLength;
+    ny /= normalLength;
+    nz /= normalLength;
+    let tx = nz, ty = 0, tz = -nx;
+    const tangentLength = Math.hypot(tx, ty, tz) || 1;
+    tx /= tangentLength;
+    ty /= tangentLength;
+    tz /= tangentLength;
+    const vx = ny*tz-nz*ty, vy = nz*tx-nx*tz, vz = nx*ty-ny*tx;
+    return (horizontal, vertical) => {
+        let x = h+tx*horizontal+vx*vertical;
+        let y = p+ty*horizontal+vy*vertical;
+        let z = t+tz*horizontal+vz*vertical;
+        const surface = 1/Math.hypot(x/radii[0], y/radii[1], z/radii[2]);
+        x *= surface;
+        y *= surface;
+        z *= surface;
+        return CatRig.project(rig._.hp(x, y, z));
+    };
+}
+
+function drawSpeechlessEyes(target, pose, scale, amount) {
+    const expression = Math.max(0, Math.min(1, amount));
+    if (expression <= .01) return;
+    const rig = CatRig.solve(pose);
+    const coat = CatRig.COATS[CatRig.coat];
+    const maskAmount = Math.max(0, Math.min(1, (expression-.52)/.20));
+    const maskSmooth = maskAmount*maskAmount*(3-2*maskAmount);
+    const lineAmount = Math.max(0, Math.min(1, (expression-.68)/.22));
+    const lineSmooth = lineAmount*lineAmount*(3-2*lineAmount);
+    target.save();
+    target.lineCap = 'round';
+    for (const side of [-1, 1]) {
+        const center = eyeProjector(rig, side*.485, .12)(0, 0);
+        const centerX = 150+center.x*scale, centerY = 190+center.y*scale;
+        target.globalAlpha = maskSmooth;
+        target.fillStyle = coat.fur;
+        target.beginPath();
+        target.ellipse(centerX, centerY, 7.2*scale, 4.3*scale, 0, 0, Math.PI*2);
+        target.fill();
+        target.globalAlpha = lineSmooth;
+        target.strokeStyle = coat.lid;
+        target.lineWidth = 1.65*scale;
+        target.beginPath();
+        target.moveTo(centerX-5.15*scale*lineSmooth, centerY);
+        target.lineTo(centerX+5.15*scale*lineSmooth, centerY);
+        target.stroke();
+    }
+    target.restore();
+}
+
+function drawSpeechDots(pose, scale, dots, now) {
+    if (!dots.some(amount => amount > .01)) return;
+    const rig = CatRig.solve(pose);
+    const head = CatRig.project(rig.head);
+    const centerX = 150+(head.x+22.7)*scale;
+    const centerY = 190+(head.y-44)*scale;
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (let index = 0; index < dots.length; index++) {
+        const amount = Math.max(0, Math.min(1, dots[index]));
+        if (amount <= .01) continue;
+        const pulse = .5+.5*Math.sin(now*.0056-index*.9);
+        const radius = 2.33*scale*amount*(1+.045*pulse);
+        const x = centerX+(index-1)*7.67*scale;
+        const y = centerY-.27*scale*pulse*amount;
+        ctx.shadowColor = 'rgba(0,0,0,.32)';
+        ctx.shadowBlur = 7*scale;
+        ctx.shadowOffsetY = 2*scale;
+        ctx.fillStyle = '#050505';
+        ctx.strokeStyle = '#F7F7F3';
+        ctx.lineWidth = 1.07*scale;
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, Math.PI*2);
+        ctx.fill();
+        ctx.shadowColor = 'transparent';
+        ctx.stroke();
+    }
+    ctx.restore();
 }
 
 function groomDuration(name) {
@@ -75,7 +337,7 @@ function groomDuration(name) {
 function syncSleepTune() {
     if (!cat) return;
     cat._.TUNE.sitAfter = 2;
-    const suspended = !!grooming || groomSettleUntil > performance.now();
+    const suspended = !!speechless || !!grooming || groomSettleUntil > performance.now();
     cat._.TUNE.sleepAfter = suspended ? Number.MAX_SAFE_INTEGER : 2 + sleepAfter;
 }
 
@@ -223,7 +485,7 @@ function setSleepAfter(seconds) {
     const value = Number(seconds);
     if (!Number.isFinite(value) || value < 1 || value > 60) return;
     sleepAfter = value;
-    if (cat && cat.state === 'sit' && !grooming && !groomSettleUntil) {
+    if (cat && cat.state === 'sit' && !speechless && !grooming && !groomSettleUntil) {
         groomSitStart = performance.now();
         buildGroomPlan();
     }
@@ -232,6 +494,10 @@ function setSleepAfter(seconds) {
 function input(x,y,coat,scale,action,dx,dy) {
     const now = performance.now();
     const pointerMoved = !lastMove || x!==lastMove.x || y!==lastMove.y;
+    if (pointerMoved) recordPointer(x,y,now);
+    if (action && action !== 'appear' && speechless && !speechless.exiting) {
+        requestSpeechlessExit(now);
+    }
     if (pointerMoved || (action && action !== 'appear')) cancelIdleGroom();
     CatRig.coat = coat;
     if (!cat) {
@@ -262,6 +528,11 @@ function input(x,y,coat,scale,action,dx,dy) {
 function stopCat() {
     cancelAnimationFrame(frame);
     held = false;
+    visualReady = false;
+    visualVelocityX = visualVelocityY = 0;
+    speechless = null;
+    catchupFailedSince = null;
+    cursorSamples.length = 0;
     yarn = cat = lastMove = null;
     grooming = null;
     groomTransition = null;
