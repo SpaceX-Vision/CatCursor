@@ -1,22 +1,6 @@
 import Cocoa
 import ServiceManagement
 
-enum Pet: String, CaseIterable {
-  case black, orange, dog, pug, dachshund, hamster, rabbit
-
-  var title: String {
-    switch self {
-    case .black: return "黑猫"
-    case .orange: return "橘猫"
-    case .dog: return "棕色小狗"
-    case .pug: return "巴哥犬"
-    case .dachshund: return "腊肠犬"
-    case .hamster: return "金色仓鼠"
-    case .rabbit: return "灰兔"
-    }
-  }
-}
-
 extension App: NSMenuDelegate {
   // Login items can also change outside CatCursor, in System Settings.
   func menuNeedsUpdate(_ menu: NSMenu) {
@@ -90,7 +74,8 @@ extension App: NSMenuDelegate {
   }
 
   @objc func changeSize(_ control: NSSegmentedControl) {
-    defaults.set(Double(control.tag(forSegment: control.selectedSegment)) / 100, forKey: "scale")
+    scale = Double(control.tag(forSegment: control.selectedSegment)) / 100
+    defaults.set(scale, forKey: "scale")
     previous = nil
   }
 

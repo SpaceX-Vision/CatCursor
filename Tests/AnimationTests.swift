@@ -37,8 +37,14 @@ struct AnimationTests {
           step(0.2)
           precondition(pet.motion == paw)
         }
-        step(0.2, dragging: true)
+        for _ in 0..<fps {
+          point.x += 100 / Double(fps)
+          step(1.0 / Double(fps), dragging: true)
+        }
         precondition(pet.motion == .stretch)
+        precondition(sin(pet.yaw) > 0.99, "pet must face a horizontal drag")
+        let ground = point + Point(0, 28 * rig.scale)
+        precondition(abs(ground.y - pet.position.y) < 1)
         step(1)
         for distance in [100.0, 20.0] {
           for i in 0..<6 {

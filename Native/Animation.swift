@@ -94,6 +94,7 @@ struct Animator {
   private var lastMove: Double
   private var lastFrame: Double
   private var phase = 0.0
+  private var hindStep = 0.0
   private var transition: Skeleton?
   private var blendStart = 0.0
   private var action: Motion?
@@ -146,7 +147,7 @@ struct Animator {
   }
 
   mutating func advance(to point: Point, now: Double, bounds: Point, scale: Double, dragging: Bool) {
-    let dt = max(0, min(0.05, now - lastFrame))
+    let dt = max(0, min(0.1, now - lastFrame))
     lastFrame = now
     if now >= actionEnd || dragging { action = nil }
     if point != previous || dragging || motion == .stretch {
@@ -154,20 +155,25 @@ struct Animator {
       if !dragging { detectShake(point, now: now, scale: scale) }
       lastMove = now
     }
+    let movement = point - previous
     previous = point
     let quiet = now - lastMove
-    let delta = point - position
+    // Measure heading in the ground plane. Raised paws are above the feet,
+    // so the cursor's screen position alone would steer a drag straight up.
+    let ground = point + Point(0, dragging ? 28 * scale : 0)
+    let delta = ground - position
     var targetAngle = yaw
-    if quiet > 0.5 && action == nil {
+    if dragging && movement.length > 0.1 {
+      targetAngle = atan2(movement.x, movement.y / Camera.sinElevation)
+    } else if quiet > 0.5 && action == nil {
       targetAngle = -.pi / 4
     } else if delta.length > 5 * scale {
       targetAngle = atan2(delta.x, delta.y / Camera.sinElevation)
     }
     let turn = (targetAngle - yaw).remainder(dividingBy: 2 * .pi)
     yaw += min(dt * 17, max(-dt * 17, turn * (1 - exp(-21 * dt))))
-    let gap = dragging ? 47.0 : 36.0
-    var target = point - Point(sin(yaw), cos(yaw) * Camera.sinElevation) * gap * scale
-    if dragging { target.y += 22 * scale }
+    let gap = dragging ? 56.0 : 36.0
+    var target = ground - Point(sin(yaw), cos(yaw) * Camera.sinElevation) * gap * scale
     let padding = Point(34, 82) * scale
     target = simd_clamp(target, padding, simd_max(padding, bounds - Point(34, 16) * scale))
     let offset = target - position
@@ -199,6 +205,15 @@ struct Animator {
     default: phase += dt
     }
     pose = rig.pose(motion, at: phase)
+    if dragging && speed > 1 {
+      // Keep the front paws on the ball while the hind legs walk.
+      hindStep += dt * min(3.5, speed / 40) * rig.duration(.walk)
+      let walk = rig.pose(.walk, at: hindStep)
+      let amount = min(1, speed / 90)
+      for i in pose.leg(2).startIndex..<pose.leg(3).endIndex {
+        pose.points[i] += (walk.points[i] - pose.points[i]) * amount
+      }
+    }
     if let old = transition {
       let t = min(1, (now - blendStart) / 0.105)
       pose = old.blended(with: pose, weight: t * t * (3 - 2 * t))

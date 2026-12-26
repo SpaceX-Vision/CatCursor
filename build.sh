@@ -6,7 +6,7 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/猫猫光标.app"
 icons="$stage/AppIcon.iconset"
 mkdir -p "$app/Contents/"{MacOS,Resources} "$icons" dist
-cp Resources/{index.html,cat.js,yarn.js,desktop.js} LICENSE "$app/Contents/Resources/"
+cp -R Assets/Poses LICENSE "$app/Contents/Resources/"
 cp Info.plist "$app/Contents/"
 
 # Use Xcode for the layered icon even if xcode-select points to Command Line Tools.
@@ -31,14 +31,14 @@ else
     iconutil -c icns "$icons" -o "$app/Contents/Resources/AppIcon.icns"
 fi
 arch=$(uname -m)
-xcrun swiftc -O -target "$arch-apple-macosx14.0" main.swift Settings.swift -o "$app/Contents/MacOS/CatCursor"
+xcrun swiftc -O -target "$arch-apple-macosx14.0" main.swift Settings.swift Native/*.swift -o "$app/Contents/MacOS/CatCursor"
 strip -x "$app/Contents/MacOS/CatCursor"
 xattr -cr "$app"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 ditto -c -k --norsrc --noextattr --keepParent "$app" "$stage/CatCursor.zip"
 mv "$stage/CatCursor.zip" "dist/CatCursor-macOS-$arch.zip"
-# ditto merges directories, so drop a stale asset catalog after changing toolchains.
-rm -f "dist/猫猫光标.app/Contents/Resources/Assets.car"
+# ditto merges directories. Remove resources left by older web builds and other SDKs.
+rm -f "dist/猫猫光标.app/Contents/Resources/"{Assets.car,index.html,cat.js,yarn.js,desktop.js}
 ditto --norsrc --noextattr "$app" "dist/猫猫光标.app"
 codesign --verify "dist/猫猫光标.app"
