@@ -210,8 +210,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     configureRate()
     menu()
   }
-  @objc func selectPointer(_ item: NSMenuItem) {
-    pointerMode = PointerMode.allCases[item.tag]
+  @objc func selectPointer(_ item: NSPopUpButton) {
+    pointerMode = PointerMode.allCases[item.indexOfSelectedItem]
     defaults.set(pointerMode.rawValue, forKey: "pointerMode")
     updatePointerMode()
     previous = nil
@@ -255,6 +255,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
 
   func applicationDidFinishLaunching(_ note: Notification) {
     defaults.register(defaults: ["scale": 0.78, "opacity": 100])
+    status.isVisible = !defaults.bool(forKey: "hideMenuBarIcon")
     status.button?.image =
       NSImage(systemSymbolName: "cat.fill", accessibilityDescription: "猫猫光标")
       ?? NSImage(systemSymbolName: "pawprint.fill", accessibilityDescription: "猫猫光标")
@@ -300,6 +301,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     timer = clock
     configureRate()
     clock.add(to: .main, forMode: .common)
+    let event = NSAppleEventManager.shared().currentAppleEvent
+    if !status.isVisible && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue != keyAELaunchedAsLogInItem {
+      showSettings()
+    }
   }
   let benchmarkDrag = CommandLine.arguments.contains("--benchmark-drag")
   @objc func refresh(_ clock: CADisplayLink) {
@@ -312,55 +317,29 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       move()
     }
   }
+  lazy var settingsWindow = makeSettingsWindow()
+  lazy var pauseButton = NSButton(title: pauseTitle, target: self, action: #selector(toggle))
+  var pauseTitle: String { paused ? "恢复猫猫光标" : "暂停猫猫光标" }
+
   func menu() {
     let m = NSMenu()
-    func item(_ title: String, _ action: Selector, _ tag: Int = 0, _ checked: Bool = false) {
-      let i = m.addItem(withTitle: title, action: action, keyEquivalent: "")
-      i.target = self
-      i.tag = tag
-      i.state = checked ? .on : .off
+    func item(_ title: String, _ action: Selector) {
+      m.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
     }
-    item(paused ? "恢复猫猫光标" : "暂停并恢复系统光标", #selector(toggle))
-    item("低占用模式（60 帧）", #selector(toggleRate), 0, lowPower)
-    m.addItem(.separator())
-    for (index, mode) in PointerMode.allCases.enumerated() {
-      item(mode.title, #selector(selectPointer(_:)), index, pointerMode == mode)
-    }
+    item("设置…", #selector(showSettings))
+    item(pauseTitle, #selector(toggle))
+    pauseButton.title = pauseTitle
     if remote.active {
       m.addItem(withTitle: "远程输入 · 已保留系统指针", action: nil, keyEquivalent: "")
-    }
-    if !keepPointer && !supported {
+    } else if !keepPointer && !supported {
       m.addItem(withTitle: "此系统保留原指针", action: nil, keyEquivalent: "")
     }
-    m.addItem(.separator())
-    item("黑猫", #selector(color(_:)), 0, coat == "black")
-    item("橘猫", #selector(color(_:)), 1, coat == "orange")
-    m.addItem(.separator())
-    for (n, title) in [(55, "小"), (78, "中"), (116, "大")] {
-      item(title, #selector(size(_:)), n, scale == Double(n) / 100)
-    }
-    m.addItem(.separator())
-    let opacityItem = NSMenuItem()
-    let controls = NSStackView(views: [NSTextField(labelWithString: "不透明度"), opacitySlider, opacityLabel])
-    controls.edgeInsets = NSEdgeInsets(top: 6, left: 16, bottom: 6, right: 16)
-    controls.setFrameSize(controls.fittingSize)
-    opacityItem.view = controls
-    m.addItem(opacityItem)
     m.addItem(.separator())
     item("退出猫猫光标", #selector(quit))
     status.menu = m
   }
+
   @objc func quit() { NSApp.terminate(nil) }
-  @objc func color(_ item: NSMenuItem) {
-    defaults.set(item.tag == 0 ? "black" : "orange", forKey: "coat")
-    previous = nil
-    menu()
-  }
-  @objc func size(_ item: NSMenuItem) {
-    defaults.set(Double(item.tag) / 100, forKey: "scale")
-    previous = nil
-    menu()
-  }
   @objc func toggle() {
     paused.toggle()
     timer?.isPaused = paused

@@ -1,0 +1,93 @@
+import Cocoa
+
+extension App {
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    // The animation panel can be visible even when the settings window is closed.
+    showSettings()
+    return false
+  }
+
+  @objc func showSettings() {
+    NSApp.activate(ignoringOtherApps: true)
+    settingsWindow.makeKeyAndOrderFront(nil)
+  }
+
+  @objc func toggleIcon(_ button: NSButton) {
+    status.isVisible = button.state == .on
+    defaults.set(!status.isVisible, forKey: "hideMenuBarIcon")
+  }
+
+  @objc func changeCoat(_ control: NSSegmentedControl) {
+    defaults.set(control.selectedSegment == 0 ? "black" : "orange", forKey: "coat")
+    previous = nil
+  }
+
+  @objc func changeSize(_ control: NSSegmentedControl) {
+    defaults.set(Double(control.tag(forSegment: control.selectedSegment)) / 100, forKey: "scale")
+    previous = nil
+  }
+
+  func makeSettingsWindow() -> NSWindow {
+    let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable],
+                          backing: .buffered, defer: false)
+    window.title = "猫猫光标设置"
+    window.isReleasedWhenClosed = false
+    window.collectionBehavior = .moveToActiveSpace
+
+    let colors = NSSegmentedControl(labels: ["黑猫", "橘猫"], trackingMode: .selectOne,
+                                    target: self, action: #selector(changeCoat(_:)))
+    colors.selectedSegment = coat == "orange" ? 1 : 0
+    let sizes = NSSegmentedControl(labels: ["小", "中", "大"], trackingMode: .selectOne,
+                                   target: self, action: #selector(changeSize(_:)))
+    for (i, percent) in [55, 78, 116].enumerated() {
+      sizes.setTag(percent, forSegment: i)
+      if scale == Double(percent) / 100 { sizes.selectedSegment = i }
+    }
+    let pointer = NSPopUpButton()
+    pointer.addItems(withTitles: PointerMode.allCases.map(\.title))
+    pointer.selectItem(withTitle: pointerMode.title)
+    pointer.target = self
+    pointer.action = #selector(selectPointer(_:))
+
+    opacityLabel.alignment = .right
+    opacityLabel.widthAnchor.constraint(equalToConstant: 44).isActive = true
+    let opacityRow = NSStackView(views: [opacitySlider, opacityLabel])
+    let grid = NSGridView(views: [
+      [NSTextField(labelWithString: "毛色"), colors],
+      [NSTextField(labelWithString: "大小"), sizes],
+      [NSTextField(labelWithString: "不透明度"), opacityRow],
+      [NSTextField(labelWithString: "指针"), pointer],
+    ])
+    grid.column(at: 0).xPlacement = .trailing
+    grid.column(at: 1).xPlacement = .fill
+    grid.yPlacement = .center
+    grid.rowSpacing = 12
+    grid.columnSpacing = 16
+
+    let power = NSButton(checkboxWithTitle: "低占用模式（60 帧）", target: self, action: #selector(toggleRate))
+    power.state = lowPower ? .on : .off
+    let icon = NSButton(checkboxWithTitle: "在菜单栏显示猫咪图标", target: self, action: #selector(toggleIcon(_:)))
+    icon.state = status.isVisible ? .on : .off
+    let hint = NSTextField(labelWithString: "隐藏图标后，再次打开「猫猫光标」即可进入设置。")
+    hint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+    hint.textColor = .secondaryLabelColor
+    let quitButton = NSButton(title: "退出猫猫光标", target: self, action: #selector(quit))
+    let buttons = NSStackView(views: [pauseButton, NSView(), quitButton])
+    let divider = NSBox()
+    divider.boxType = .separator
+    let stack = NSStackView(views: [grid, divider, power, icon, hint, buttons])
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.spacing = 12
+    stack.setCustomSpacing(4, after: icon)
+    stack.setCustomSpacing(20, after: hint)
+    stack.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 20, right: 24)
+    for view in [grid, divider, buttons] {
+      view.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -48).isActive = true
+    }
+    window.contentView = stack
+    window.setContentSize(stack.fittingSize)
+    window.center()
+    return window
+  }
+}
