@@ -255,6 +255,22 @@ struct App {
         if(timer)CloseHandle(timer);
         for(auto w:{pet.cat.hwnd,pet.yarn.hwnd,control})if(w)DestroyWindow(w);
     }
+    // Topmost is a one-shot style at creation: if Windows or another window
+    // manager repositions the overlay after a non-topmost window (or rewrites
+    // its extended style) the WS_EX_TOPMOST bit is silently cleared and the
+    // cat sits behind every normal window for good. Re-assert it whenever it
+    // goes missing, and re-show a layer that should still be visible.
+    void keepTopmost(){
+        if(paused)return;
+        for(Layer* layer:{&pet.cat,&pet.yarn}){
+            HWND w=layer->hwnd;
+            if(!w)continue;
+            if(!(GetWindowLongPtr(w,GWL_EXSTYLE)&WS_EX_TOPMOST))
+                SetWindowPos(w,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOSENDCHANGING);
+            if(layer->last!=-1 && !IsWindowVisible(w))
+                ShowWindow(w,SW_SHOWNOACTIVATE);
+        }
+    }
     void run(){
         double last=-1,deadline=0,armed=-1,report=0,shortest=1;
         int frames=0,total=0;
@@ -262,6 +278,7 @@ struct App {
         int count=benchmark?1:2;
         double start=now();
         while(!quit){
+            keepTopmost();
             MSG msg;
             for(int i=0;i<64 && PeekMessage(&msg,nullptr,0,0,PM_REMOVE);++i){
                 TranslateMessage(&msg);DispatchMessage(&msg);
