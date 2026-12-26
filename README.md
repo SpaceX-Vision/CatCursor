@@ -5,9 +5,14 @@
 >
 > 猫猫光标是一款本地光标动画工具，不提供远程控制功能，也不会让他人通过它访问你的电脑。应用只在本机处理鼠标位置、点击和滚动信息，用来显示动画和标记点击位置。应用不会将鼠标轨迹保存到磁盘或上传。
 
-
 <p align="center">一只追着鼠标跑的小猫，住在 Windows 系统托盘或 macOS 菜单栏。</p>
 <p align="center"><a href="https://github.com/SpaceX-Vision/CatCursor/releases/latest">下载最新版</a> · <a href="#从源码构建">从源码构建</a> · <a href="LICENSE">MIT 许可</a></p>
+
+<p align="center">
+  <a href="Assets/douyin.jpg"><img src="Assets/douyin.jpg" width="180" alt="抖音二维码，扫码关注 @F-16C Viper"></a><br>
+  扫码关注我的抖音 <strong>@F-16C Viper</strong>，或搜索抖音号 <code>Space_Shuttle</code><br>
+  <a href="https://api.xiaoheihe.cn/v3/bbs/app/api/web/share?h_camp=link&amp;h_src=YXBwX3NoYXJl&amp;link_id=9e2c7311d09b&amp;new_post_share_style_v2=1">在小黑盒查看帖子，聊聊你的小猫</a>
+</p>
 
 移动鼠标，小猫会追着红点走，离得远了就跑起来。停一会儿，它会坐下、趴下，最后睡着。**红点中心就是点击位置**，不用等小猫追上来。
 
