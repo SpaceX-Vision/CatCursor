@@ -207,6 +207,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
   var timer: CADisplayLink?
   var monitors = [Any]()
   let defaults = UserDefaults.standard
+  let coats = [("black", "黑猫"), ("orange", "橘猫"), ("golden", "金渐层")]
   var coat: String { defaults.string(forKey: "coat") ?? "black" }
   var scale: Double { defaults.double(forKey: "scale") }
   func applicationDidFinishLaunching(_ note: Notification) {
@@ -285,8 +286,9 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       m.addItem(withTitle: "此系统保留原指针", action: nil, keyEquivalent: "")
     }
     m.addItem(.separator())
-    item("黑猫", #selector(color(_:)), 0, coat == "black")
-    item("橘猫", #selector(color(_:)), 1, coat == "orange")
+    for (index, entry) in coats.enumerated() {
+      item(entry.1, #selector(color(_:)), index, coat == entry.0)
+    }
     m.addItem(.separator())
     for (n, title) in [(55, "小"), (78, "中"), (116, "大")] {
       item(title, #selector(size(_:)), n, scale == Double(n) / 100)
@@ -297,7 +299,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
   }
   @objc func quit() { NSApp.terminate(nil) }
   @objc func color(_ item: NSMenuItem) {
-    defaults.set(item.tag == 0 ? "black" : "orange", forKey: "coat")
+    defaults.set(coats[item.tag].0, forKey: "coat")
     previous = nil
     menu()
   }
