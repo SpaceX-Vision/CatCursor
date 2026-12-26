@@ -1,6 +1,22 @@
 import Cocoa
 import ServiceManagement
 
+enum Pet: String, CaseIterable {
+  case black, orange, dog, pug, dachshund, hamster, rabbit
+
+  var title: String {
+    switch self {
+    case .black: return "黑猫"
+    case .orange: return "橘猫"
+    case .dog: return "棕色小狗"
+    case .pug: return "巴哥犬"
+    case .dachshund: return "腊肠犬"
+    case .hamster: return "金色仓鼠"
+    case .rabbit: return "灰兔"
+    }
+  }
+}
+
 extension App: NSMenuDelegate {
   // Login items can also change outside CatCursor, in System Settings.
   func menuNeedsUpdate(_ menu: NSMenu) {
@@ -66,9 +82,11 @@ extension App: NSMenuDelegate {
     defaults.set(!status.isVisible, forKey: "hideMenuBarIcon")
   }
 
-  @objc func changeCoat(_ control: NSSegmentedControl) {
-    defaults.set(control.selectedSegment == 0 ? "black" : "orange", forKey: "coat")
+  @objc func changePet(_ control: NSPopUpButton) {
+    pet = Pet.allCases[control.indexOfSelectedItem]
+    defaults.set(pet.rawValue, forKey: "coat")
     previous = nil
+    move()
   }
 
   @objc func changeSize(_ control: NSSegmentedControl) {
@@ -83,9 +101,13 @@ extension App: NSMenuDelegate {
     window.isReleasedWhenClosed = false
     window.collectionBehavior = .moveToActiveSpace
 
-    let colors = NSSegmentedControl(labels: ["黑猫", "橘猫"], trackingMode: .selectOne,
-                                    target: self, action: #selector(changeCoat(_:)))
-    colors.selectedSegment = coat == "orange" ? 1 : 0
+    let pets = NSPopUpButton()
+    pets.addItems(withTitles: Pet.allCases.map(\.title))
+    pets.selectItem(withTitle: pet.title)
+    pets.setAccessibilityLabel("宠物")
+    pets.target = self
+    pets.action = #selector(changePet(_:))
+
     let sizes = NSSegmentedControl(labels: ["小", "中", "大"], trackingMode: .selectOne,
                                    target: self, action: #selector(changeSize(_:)))
     for (i, percent) in [55, 78, 116].enumerated() {
@@ -102,7 +124,7 @@ extension App: NSMenuDelegate {
     opacityLabel.widthAnchor.constraint(equalToConstant: 44).isActive = true
     let opacityRow = NSStackView(views: [opacitySlider, opacityLabel])
     let grid = NSGridView(views: [
-      [NSTextField(labelWithString: "毛色"), colors],
+      [NSTextField(labelWithString: "宠物"), pets],
       [NSTextField(labelWithString: "大小"), sizes],
       [NSTextField(labelWithString: "不透明度"), opacityRow],
       [NSTextField(labelWithString: "指针"), pointer],

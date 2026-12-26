@@ -230,7 +230,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
   var timer: CADisplayLink?
   var monitors = [Any]()
   let defaults = UserDefaults.standard
-  var coat: String { defaults.string(forKey: "coat") ?? "black" }
+  // Keep the existing preference key for black and orange cat users.
+  lazy var pet = Pet(rawValue: defaults.string(forKey: "coat") ?? "") ?? .black
   var scale: Double { defaults.double(forKey: "scale") }
   var opacity: Int { min(100, max(10, defaults.integer(forKey: "opacity"))) }
   func applyOpacity() {
@@ -248,7 +249,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     let slider = NSSlider(value: Double(opacity), minValue: 10, maxValue: 100,
                           target: self, action: #selector(changeOpacity(_:)))
     slider.isContinuous = true
-    slider.setAccessibilityLabel("猫咪不透明度")
+    slider.setAccessibilityLabel("宠物不透明度")
     slider.widthAnchor.constraint(equalToConstant: 140).isActive = true
     return slider
   }()
@@ -445,7 +446,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     }
     let command = dragging ? "drag" : (wasDragging ? "drop" : action)
     web.evaluateJavaScript(
-      "input(\(p.x-frame.minX),\(frame.maxY-p.y),'\(coat)',\(scale),'\(command)',\(dx),\(dy))"
+      "input(\(p.x-frame.minX),\(frame.maxY-p.y),'\(pet.rawValue)',\(scale),'\(command)',\(dx),\(dy))"
     ) { [weak self] _, error in
       if let error { self?.fail(error.localizedDescription) }
     }
@@ -462,7 +463,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
   ) {
     if let info = message.body as? String, info.hasPrefix("fps ") {
       status.button?.toolTip =
-        "猫咪动画 · " + info.replacingOccurrences(of: "worstMs", with: "最长帧间隔 (ms)")
+        "宠物动画 · " + info.replacingOccurrences(of: "worstMs", with: "最长帧间隔 (ms)")
       if benchmarkDrag || CommandLine.arguments.contains("--benchmark") {
         print(info)
         quit()
@@ -481,6 +482,11 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       move()
       if CommandLine.arguments.contains("--self-test") {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+          self.web.evaluateJavaScript(
+            "CatRig.coat === '\(self.pet.rawValue)' && CatClips.animal === CatRig.animal"
+          ) { value, _ in
+            print("pet", self.pet.rawValue, "animation", value as? Bool == true)
+          }
           self.web.evaluateJavaScript("Number(getComputedStyle(canvas).opacity)") { value, _ in
             print("opacity", self.opacity, value as? Double == Double(self.opacity) / 100)
           }
