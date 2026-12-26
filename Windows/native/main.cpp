@@ -9,6 +9,12 @@
 #include "laser.h"
 
 constexpr double pi=3.141592653589793, tau=2*pi, interval=1./60;
+struct Coat {const char* key;const wchar_t* title;int offset;};
+constexpr std::array coats{
+    Coat{"black",L"黑猫",blackOffset},
+    Coat{"orange",L"橘猫",orangeOffset},
+    Coat{"golden",L"金渐层",goldenOffset}
+};
 double now(){
     using namespace std::chrono;
     static auto start=steady_clock::now();
@@ -24,7 +30,8 @@ struct Pet {
     double lastTurn=-10;
     int direction=0,turns=0;
     int size=78;
-    bool orange=false,drag=false;
+    const Coat* coat=&coats[0];
+    bool drag=false;
     POINT last{};
     Clip action{};
     double duration=0;
@@ -105,7 +112,7 @@ struct Pet {
             phase=std::fmod(phase+dt*(speed>20?2.27:1.39),1.);
             progress=phase;
         }else if(quiet>.85)hz=15;
-        int id=frame(clip,angle,progress)+(orange?coatOffset:0);
+        int id=frame(clip,angle,progress)+coat->offset;
         cat.show(atlas,id,s/2,x,y);
         if(drag || t-released<.9){
             if(drag){
@@ -139,12 +146,12 @@ struct App {
     void settings(bool save){
         if(save){
             std::ofstream file(prefs.c_str());
-            file<<(pet.orange?"orange":"black")<<"\n"<<pet.size<<"\n";
+            file<<pet.coat->key<<"\n"<<pet.size<<"\n";
         }else{
             std::ifstream file(prefs.c_str());
             std::string coat;int s;
             if(file>>coat>>s){
-                pet.orange=coat=="orange";
+                for(const auto& c:coats)if(coat==c.key)pet.coat=&c;
                 if(s==55||s==78||s==116)pet.size=s;
             }
         }
@@ -165,7 +172,9 @@ struct App {
         auto add=[&](UINT id,const wchar_t* name,bool on=false){
             AppendMenu(m,MF_STRING|(on?MF_CHECKED:0),id,name);
         };
-        add(1,L"黑猫",!pet.orange);add(2,L"橘猫",pet.orange);
+        constexpr int firstCoat=10;
+        for(int i=0;i<int(coats.size());++i)
+            add(firstCoat+i,coats[i].title,pet.coat==&coats[i]);
         AppendMenu(m,MF_SEPARATOR,0,nullptr);
         add(55,L"小",pet.size==55);add(78,L"中",pet.size==78);add(116,L"大",pet.size==116);
         AppendMenu(m,MF_SEPARATOR,0,nullptr);
@@ -175,7 +184,7 @@ struct App {
         DestroyMenu(m);PostMessage(control,WM_NULL,0,0);
         if(id==3)pause();
         if(id==4)quit=true;
-        if(id==1||id==2)pet.orange=id==2;
+        if(id>=firstCoat&&id<firstCoat+int(coats.size()))pet.coat=&coats[id-firstCoat];
         if(id==55||id==78||id==116)pet.size=id;
         if(id)settings(true);
         dirty=true;
@@ -282,7 +291,7 @@ struct App {
                         p={LONG(700+350*sin(u*4)),LONG(600+210*sin(u*6))};
                         pet.drag=u>=3&&u<6;
                         if(u>=6&&pet.released<0)pet.released=t;
-                        pet.orange=u>=7;
+                        pet.coat=&coats[u>=8?2:u>=7?1:0];
                         if(u>=8&&pet.actionTime<0)pet.play(black_roll,.64,t);
                     }else{
                         if(held && !(GetAsyncKeyState(VK_LBUTTON)&0x8000)){
