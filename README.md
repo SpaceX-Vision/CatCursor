@@ -112,7 +112,7 @@ Get-Content .\benchmark.txt
 
 ### macOS 构建
 
-安装 Xcode 或包含 Swift 的命令行工具，在项目根目录运行以下命令。
+安装 Xcode 或包含 Swift 的命令行工具，在项目根目录运行以下命令。使用 Xcode 26 或更新版本时会编译分层应用图标，只有命令行工具时会生成带标准留白的 `.icns`。
 
 ```sh
 zsh build.sh
