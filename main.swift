@@ -72,6 +72,11 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
   }
   var nextCheck: TimeInterval = 0
   var hidden = false, paused = false, ready = false, drawn = false
+  // System UI such as Control Center's edit mode or Mission Control hides every
+  // window owned by other apps, including this cursor-level overlay. While that
+  // lasts, fall back to the real pointer instead of hiding it behind an invisible overlay.
+  var occluded = false
+  var coveredSince: TimeInterval?
   var screen: NSRect?
   var previous: NSPoint?
   var pressOrigin: NSPoint?
@@ -174,6 +179,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     pressOrigin = nil
     dragging = false
     screen = nil
+    occluded = false
+    coveredSince = nil
     if ready { web.evaluateJavaScript("stopCat()") }
   }
   func applicationWillTerminate(_ notification: Notification) {
@@ -199,9 +206,34 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     testLeft: Bool? = nil
   ) {
     guard ready, !paused else { return }
+    let now = ProcessInfo.processInfo.systemUptime
+    // Window occlusion updates asynchronously right after ordering in, so only
+    // treat the overlay as covered once it has stayed hidden for a few frames.
+    if occluded {
+      guard panel.occlusionState.contains(.visible) else { return }
+      occluded = false
+      coveredSince = nil
+      previous = nil
+      pressOrigin = nil
+      dragging = false
+      if drawn { web.evaluateJavaScript("stopCat()") }
+    } else if !panel.occlusionState.contains(.visible) {
+      let since = coveredSince ?? now
+      coveredSince = since
+      if now - since >= 0.1 {
+        occluded = true
+        if hidden {
+          CGDisplayShowCursor(0)
+          hidden = false
+        }
+        if drawn { web.evaluateJavaScript("stopCat()") }
+        return
+      }
+    } else {
+      coveredSince = nil
+    }
     // Other apps can reveal the system cursor when changing its shape.
     // Release our previous hide before renewing it to keep counts balanced.
-    let now = ProcessInfo.processInfo.systemUptime
     if hidden && now >= nextCheck {
       nextCheck = now + 0.008
       if visible?() == true {
