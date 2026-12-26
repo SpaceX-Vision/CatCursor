@@ -1,6 +1,54 @@
 import Cocoa
+import ServiceManagement
 
-extension App {
+extension App: NSMenuDelegate {
+  // Login items can also change outside CatCursor, in System Settings.
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    refreshLoginItem()
+  }
+
+  func applicationDidBecomeActive(_ notification: Notification) {
+    refreshLoginItem()
+  }
+
+  func refreshLoginItem() {
+    let login = SMAppService.mainApp.status
+    let title = login == .requiresApproval ? "登录时自启动（需系统批准…）" : "登录时自启动"
+    let state: NSControl.StateValue = login == .enabled ? .on : .off
+    let item = status.menu?.items.first { $0.action == #selector(toggleLogin) }
+    item?.title = title
+    item?.state = state
+    loginButton.title = title
+    loginButton.state = state
+  }
+
+  @objc func toggleLogin() {
+    let service = SMAppService.mainApp
+    defer { refreshLoginItem() }
+    do {
+      switch service.status {
+      case .enabled:
+        try service.unregister()
+      case .requiresApproval:
+        SMAppService.openSystemSettingsLoginItems()
+      default:
+        try service.register()
+        if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+      }
+    } catch {
+      if service.status == .requiresApproval {
+        SMAppService.openSystemSettingsLoginItems()
+        return
+      }
+      let alert = NSAlert()
+      alert.messageText = "无法更改自启动设置"
+      alert.informativeText = error.localizedDescription
+      alert.addButton(withTitle: "好")
+      alert.addButton(withTitle: "打开登录项")
+      if alert.runModal() == .alertSecondButtonReturn { SMAppService.openSystemSettingsLoginItems() }
+    }
+  }
+
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
     // The animation panel can be visible even when the settings window is closed.
     showSettings()
@@ -8,6 +56,7 @@ extension App {
   }
 
   @objc func showSettings() {
+    refreshLoginItem()
     NSApp.activate(ignoringOtherApps: true)
     settingsWindow.makeKeyAndOrderFront(nil)
   }
@@ -75,7 +124,7 @@ extension App {
     let buttons = NSStackView(views: [pauseButton, NSView(), quitButton])
     let divider = NSBox()
     divider.boxType = .separator
-    let stack = NSStackView(views: [grid, divider, power, icon, hint, buttons])
+    let stack = NSStackView(views: [grid, divider, power, loginButton, icon, hint, buttons])
     stack.orientation = .vertical
     stack.alignment = .leading
     stack.spacing = 12

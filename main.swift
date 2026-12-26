@@ -318,6 +318,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     }
   }
   lazy var settingsWindow = makeSettingsWindow()
+  lazy var loginButton = NSButton(checkboxWithTitle: "登录时自启动", target: self, action: #selector(toggleLogin))
   lazy var pauseButton = NSButton(title: pauseTitle, target: self, action: #selector(toggle))
   var pauseTitle: String { paused ? "恢复猫猫光标" : "暂停猫猫光标" }
 
@@ -326,7 +327,9 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     func item(_ title: String, _ action: Selector) {
       m.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
     }
+    m.delegate = self
     item("设置…", #selector(showSettings))
+    item("登录时自启动", #selector(toggleLogin))
     item(pauseTitle, #selector(toggle))
     pauseButton.title = pauseTitle
     if remote.active {
