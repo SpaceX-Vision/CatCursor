@@ -8,13 +8,19 @@
 <p align="center">一只追着鼠标跑的小猫，住在 Windows 系统托盘或 macOS 菜单栏。</p>
 <p align="center"><a href="https://github.com/SpaceX-Vision/CatCursor/releases/latest">下载最新版</a> · <a href="#从源码构建">从源码构建</a> · <a href="LICENSE">MIT 许可</a></p>
 
-<p align="center">
-  <a href="Assets/douyin.jpg"><img src="Assets/douyin.jpg" width="180" alt="抖音二维码，扫码关注 @F-16C Viper"></a><br>
-  扫码关注我的抖音 <strong>@F-16C Viper</strong>，或搜索抖音号 <code>Space_Shuttle</code><br>
-  <a href="https://api.xiaoheihe.cn/v3/bbs/app/api/web/share?h_camp=link&amp;h_src=YXBwX3NoYXJl&amp;link_id=9e2c7311d09b&amp;new_post_share_style_v2=1">在小黑盒查看帖子，聊聊你的小猫</a>
-</p>
-
 移动鼠标，小猫会追着红点走，离得远了就跑起来。停一会儿，它会坐下、趴下，最后睡着。**红点中心就是点击位置**，不用等小猫追上来。
+
+## 关注我的抖音
+
+<a href="Assets/douyin.jpg"><img src="Assets/douyin.jpg" width="180" alt="抖音二维码，扫码关注 @F-16C Viper"></a>
+
+用抖音扫码关注 **@F-16C Viper**，也可以直接搜索抖音号 `Space_Shuttle`。
+
+## 小黑盒讨论帖
+
+**[欢迎大家来小黑盒讨论帖交流使用心得 →](https://api.xiaoheihe.cn/v3/bbs/app/api/web/share?h_camp=link&h_src=YXBwX3NoYXJl&link_id=9e2c7311d09b&new_post_share_style_v2=1)**
+
+你更喜欢黑猫还是橘猫？来晒晒你的桌面，也欢迎留言告诉我，你还想看到小猫做什么动作。
 
 ## Windows v1.2.0 性能大幅提升
 
