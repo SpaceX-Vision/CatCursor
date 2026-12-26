@@ -123,6 +123,18 @@ final class Laser: NSView {
   }
 }
 
+enum PointerMode: String, CaseIterable {
+  case system, laser, both
+
+  var title: String {
+    switch self {
+    case .system: return "系统指针（无红点）"
+    case .laser: return "激光红点"
+    case .both: return "系统指针和红点"
+    }
+  }
+}
+
 final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
   let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   let dot = overlay(NSRect(x: 0, y: 0, width: 24, height: 24), level: 0)
@@ -152,8 +164,17 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
   var sessionTimer: Timer?
   // Wait for the first physical movement rather than hiding an already
   // remote user's pointer during launch, before the first event arrives.
-  var keepPointer: Bool { alwaysKeep || remote.active || remote.awaitingInput }
-  lazy var alwaysKeep = defaults.bool(forKey: "keepPointer")
+  var keepPointer: Bool { pointerMode != .laser || remote.active || remote.awaitingInput }
+  lazy var pointerMode: PointerMode = {
+    if let mode = PointerMode(rawValue: defaults.string(forKey: "pointerMode") ?? "") {
+      return mode
+    }
+    // Preserve the old explicit preference when upgrading.
+    if let keep = defaults.object(forKey: "keepPointer") as? Bool {
+      return keep ? .both : .laser
+    }
+    return .system
+  }()
   lazy var lowPower =
     defaults.bool(forKey: "lowPower") || CommandLine.arguments.contains("--low-power")
   var lastRefresh = -Double.infinity
@@ -189,10 +210,12 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     configureRate()
     menu()
   }
-  @objc func togglePointer() {
-    alwaysKeep.toggle()
-    defaults.set(alwaysKeep, forKey: "keepPointer")
+  @objc func selectPointer(_ item: NSMenuItem) {
+    pointerMode = PointerMode.allCases[item.tag]
+    defaults.set(pointerMode.rawValue, forKey: "pointerMode")
     updatePointerMode()
+    previous = nil
+    move()
     menu()
   }
   let visible = dlsym(dlopen(nil, 0), "CGCursorIsVisible").map {
@@ -234,6 +257,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
     let mask: NSEvent.EventTypeMask = [
       .mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown,
+      .rightMouseDragged, .otherMouseDragged,
       .otherMouseDown,
       .scrollWheel,
     ]
@@ -277,7 +301,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     }
     item(paused ? "恢复猫猫光标" : "暂停并恢复系统光标", #selector(toggle))
     item("低占用模式（60 帧）", #selector(toggleRate), 0, lowPower)
-    item("始终保留系统指针", #selector(togglePointer), 0, defaults.bool(forKey: "keepPointer"))
+    m.addItem(.separator())
+    for (index, mode) in PointerMode.allCases.enumerated() {
+      item(mode.title, #selector(selectPointer(_:)), index, pointerMode == mode)
+    }
     if remote.active {
       m.addItem(withTitle: "远程输入 · 已保留系统指针", action: nil, keyEquivalent: "")
     }
@@ -344,13 +371,20 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     if keepPointer != lastMode { updatePointerMode() } else if before != remote.active { menu() }
     guard !paused else { return }
     switch e.type {
-    case .mouseMoved, .leftMouseDragged: return  // coalesce movement on the display link
+    case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+      // Move only the laser on input. Keep expensive WebKit updates on the display link.
+      if dot.isVisible { positionLaser(at: NSEvent.mouseLocation) }
+      return
     case .scrollWheel: move("scroll", e.scrollingDeltaX, -e.scrollingDeltaY)
     case .leftMouseUp: move()
     case .leftMouseDown: move(e.modifierFlags.contains(.control) ? "right" : "left")
     case .rightMouseDown: move("right")
     default: move("both")
     }
+  }
+  func positionLaser(at p: NSPoint) {
+    let origin = NSPoint(x: p.x - 12, y: p.y - 12)
+    if dot.frame.origin != origin { dot.setFrameOrigin(origin) }
   }
   func move(
     _ action: String = "", _ dx: CGFloat = 0, _ dy: CGFloat = 0, testPoint: NSPoint? = nil,
@@ -382,11 +416,11 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     }
     guard p != previous || !action.isEmpty || dragging != wasDragging else { return }
     previous = p
-    dot.setFrameOrigin(NSPoint(x: p.x - 12, y: p.y - 12))
-    if dragging {
+    if pointerMode == .system || dragging {
       if dot.isVisible { dot.orderOut(nil) }
-    } else if !dot.isVisible {
-      dot.orderFrontRegardless()
+    } else {
+      positionLaser(at: p)
+      if !dot.isVisible { dot.orderFrontRegardless() }
     }
     if drawn && !keepPointer && supported && !hidden { hidden = CGDisplayHideCursor(0) == .success }
     guard
@@ -436,18 +470,34 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       move()
       if CommandLine.arguments.contains("--self-test") {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-          let active = self.hidden != self.keepPointer && self.visible?() == self.keepPointer
+          let laser = self.pointerMode != .system
+          let active = self.hidden != self.keepPointer && self.dot.isVisible == laser
+          let cursor = self.visible?() == self.keepPointer
           self.toggle()
-          let restored = !self.dot.isVisible && !self.panel.isVisible && self.visible?() == true
+          let restored = !self.dot.isVisible && !self.panel.isVisible && !self.hidden && self.visible?() == true
           self.toggle()
           let resumed =
-            self.dot.isVisible && self.panel.isVisible && self.visible?() == self.keepPointer
-          print("remote", self.remote.active, "mode", active, "pause", restored, "resume", resumed)
+            self.dot.isVisible == laser && self.panel.isVisible && self.hidden != self.keepPointer
+          print("remote", self.remote.active, "mode", active, "cursor", cursor,
+                "pause", restored, "resume", resumed && self.visible?() == self.keepPointer)
           self.timer?.invalidate()
+          self.monitors.forEach(NSEvent.removeMonitor)
+          self.monitors.removeAll()
+          // Start the simulated drag near the cat, independent of the real pointer.
+          self.web.evaluateJavaScript("stopCat()")
           let p = NSPoint(x: 400, y: 480)
           let q = NSPoint(x: 450, y: 480)
           self.move("left", testPoint: p, testLeft: true)
-          let click = self.dot.isVisible
+          let click = self.dot.isVisible == laser
+          if laser, let event = NSEvent.mouseEvent(
+            with: .mouseMoved, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, eventNumber: 0, clickCount: 0, pressure: 0)
+          {
+            self.event(event)
+            let current = NSEvent.mouseLocation
+            print("laser before next frame", abs(self.dot.frame.midX - current.x) < 1
+              && abs(self.dot.frame.midY - current.y) < 1 && self.previous == p)
+          }
           self.move(testPoint: q, testLeft: true)
           let drag = !self.dot.isVisible && self.dragging
           DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -455,7 +505,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
               value, error in
               print("click", click, "drag", drag, "yarn", value as? Bool == true)
               self.move(testPoint: q, testLeft: false)
-              print("laser restored", self.dot.isVisible && !self.dragging)
+              print("laser restored", self.dot.isVisible == laser && !self.dragging)
               DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
                 self.web.evaluateJavaScript("!held && !yarn && ballCanvas.hidden") { result, _ in
                   print("fade", result as? Bool == true)
