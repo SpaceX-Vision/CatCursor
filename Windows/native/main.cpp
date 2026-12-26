@@ -7,6 +7,7 @@
 #include <fstream>
 #include "graphics.h"
 #include "laser.h"
+#include "startup.h"
 
 constexpr double pi=3.141592653589793, tau=2*pi, interval=1./60;
 struct Coat {const char* key;const wchar_t* title;int offset;};
@@ -19,6 +20,14 @@ double now(){
     using namespace std::chrono;
     static auto start=steady_clock::now();
     return duration<double>(steady_clock::now()-start).count();
+}
+std::wstring dataFolder(){
+    wchar_t folder[MAX_PATH]{};
+    DWORD len=GetEnvironmentVariable(L"LOCALAPPDATA",folder,MAX_PATH);
+    if(!len||len>=MAX_PATH)return {};
+    auto path=std::wstring(folder)+L"\\CatCursor";
+    CreateDirectory(path.c_str(),nullptr);
+    return path;
 }
 struct Pet {
     Atlas atlas;
@@ -178,10 +187,13 @@ struct App {
         AppendMenu(m,MF_SEPARATOR,0,nullptr);
         add(55,L"小",pet.size==55);add(78,L"中",pet.size==78);add(116,L"大",pet.size==116);
         AppendMenu(m,MF_SEPARATOR,0,nullptr);
+        auto cmd=startup::command();
+        add(5,L"开机静默自启",startup::state(cmd)==startup::State::on);
         add(3,paused?L"恢复猫猫光标":L"暂停并恢复系统指针");add(4,L"退出");
         POINT p{};GetCursorPos(&p);SetForegroundWindow(control);
         int id=TrackPopupMenu(m,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,control,nullptr);
         DestroyMenu(m);PostMessage(control,WM_NULL,0,0);
+        if(id==5){startup::toggle(control,cmd);return;}
         if(id==3)pause();
         if(id==4)quit=true;
         if(id>=firstCoat&&id<firstCoat+int(coats.size()))pet.coat=&coats[id-firstCoat];
@@ -243,10 +255,8 @@ struct App {
         timer=CreateWaitableTimerEx(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
         if(!timer)timer=CreateWaitableTimer(nullptr,FALSE,nullptr);
         check(timer!=nullptr);
-        wchar_t folder[MAX_PATH]{};
-        GetEnvironmentVariable(L"LOCALAPPDATA",folder,MAX_PATH);
-        prefs=std::wstring(folder)+L"\\CatCursor";
-        CreateDirectory(prefs.c_str(),nullptr);prefs+=L"\\preferences.txt";
+        auto folder=dataFolder();
+        if(!folder.empty())prefs=folder+L"\\preferences.txt";
         settings(false);
         if(benchmark)return;
         laser.init();
@@ -339,7 +349,10 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
         app.init(instance);app.run();
     }catch(...){
         code=1;
-        if(!*args)MessageBox(nullptr,L"猫猫光标运行失败，已尝试恢复系统指针。",L"猫猫光标",MB_ICONERROR);
+        if(!wcscmp(args,L"--startup")){
+            auto folder=dataFolder();
+            if(!folder.empty())std::ofstream((folder+L"\\startup.log").c_str())<<"CatCursor failed during automatic startup.\n";
+        }else if(!*args)MessageBox(nullptr,L"猫猫光标运行失败，已尝试恢复系统指针。",L"猫猫光标",MB_ICONERROR);
     }
     CoUninitialize();CloseHandle(single);return code;
 }
