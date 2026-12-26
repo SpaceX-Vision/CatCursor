@@ -24,7 +24,7 @@ struct Pet {
     double lastTurn=-10;
     int direction=0,turns=0;
     int size=78;
-    bool orange=false,drag=false;
+    bool orange=false,drag=false,shapes=true;
     POINT last{};
     Clip action{};
     double duration=0;
@@ -81,31 +81,62 @@ struct Pet {
         double gap=(drag?48:36)*s;
         double tx=p.x-gap*std::sin(angle),ty=p.y-gap*.42*std::cos(angle);
         tx=std::clamp(tx,area.left+32*s,area.right-32*s);
-        ty=std::clamp(ty,area.top+80*s,area.bottom-12*s);
-        double speed=std::hypot(tx-x,ty-y)/s;
-        double follow=1-std::exp(-dt*(drag?28:15));
-        x+=(tx-x)*follow;y+=(ty-y)*follow;
-        if(speed<.3){x=tx;y=ty;}
+        // Paw swipes, rolling, spinning and dragging keep the original close
+        // hover; resting/travelling frames keep the pointer circle (12 logical
+        // px x DPI) and the top strip (44 logical px x DPI) clear of the sprite.
+        bool interactive=drag || t-actionTime<duration;
+        if(interactive) ty=std::clamp(ty,area.top+80*s,area.bottom-12*s);
+        else ty=std::min(ty,area.bottom-12*s);
+        double radius=12*dpi+0.5,minTop=area.top+44*dpi;
+        double ntx=tx,nty=ty;
         Clip clip=black_idle;
-        double progress=std::fmod(t/4,1.),hz=60;
-        if(drag){
-            clip=black_stretch;progress=std::fmod(t/2.8,1.);
-        }else if(t-actionTime<duration){
-            clip=action;progress=(t-actionTime)/duration;
-        }else if(t-wake<.32 && speed<45){
-            clip=black_wake;progress=(t-wake)/.32;
-        }else if(quiet>=4.4){
-            clip=black_sleep;progress=std::fmod((quiet-4.4)/3.6,1.);hz=10;
-        }else if(quiet>=2.3){
-            clip=black_lieDown;progress=(quiet-2.3)/2.1;hz=20;
-        }else if(quiet>=1.1){
-            clip=black_sit;progress=(quiet-1.1)/4;hz=12;
-        }else if(speed>2.5){
-            clip=speed>20?black_run:black_walk;
-            phase=std::fmod(phase+dt*(speed>20?2.27:1.39),1.);
-            progress=phase;
-        }else if(quiet>.85)hz=15;
-        int id=frame(clip,angle,progress)+(orange?coatOffset:0);
+        double progress=std::fmod(t/4,1.),hz=60,speed=0;
+        int id=-1;
+        bool movingClip=false;
+        double nextPhase=phase;
+        for(int pass=0;pass<3;pass++){
+            if(!interactive && id>=0){
+                auto& fb=atlas.get(id,s/2);
+                if(!fb.edge.empty())
+                    constrainAnchor(p.x,p.y,ntx,nty,fb.edge.data(),fb.edge.size(),fb.top,radius,minTop);
+            }
+            speed=std::hypot(ntx-x,nty-y)/s;
+            clip=black_idle;progress=std::fmod(t/4,1.);hz=60;movingClip=false;
+            if(drag){
+                clip=black_stretch;progress=std::fmod(t/2.8,1.);
+            }else if(t-actionTime<duration){
+                clip=action;progress=(t-actionTime)/duration;
+            }else if(t-wake<.32 && speed<45){
+                clip=black_wake;progress=(t-wake)/.32;
+            }else if(quiet>=4.4){
+                clip=black_sleep;progress=std::fmod((quiet-4.4)/3.6,1.);hz=10;
+            }else if(quiet>=2.3){
+                clip=black_lieDown;progress=(quiet-2.3)/2.1;hz=20;
+            }else if(quiet>=1.1){
+                clip=black_sit;progress=(quiet-1.1)/4;hz=12;
+            }else if(speed>2.5){
+                clip=speed>20?black_run:black_walk;movingClip=true;
+                nextPhase=std::fmod(phase+dt*(speed>20?2.27:1.39),1.);
+                progress=nextPhase;
+            }else if(quiet>.85)hz=15;
+            int nid=frame(clip,angle,progress)+(orange?coatOffset:0);
+            if(nid==id)break;
+            id=nid;
+        }
+        if(movingClip)phase=nextPhase;
+        auto& fb=atlas.get(id,s/2);
+        if(!interactive && !fb.edge.empty()){
+            constrainAnchor(p.x,p.y,ntx,nty,fb.edge.data(),fb.edge.size(),fb.top,radius,minTop);
+            speed=std::hypot(ntx-x,nty-y)/s;
+        }
+        double follow=1-std::exp(-dt*(drag?28:15));
+        if(changed){x=ntx;y=nty;}
+        else{
+            x+=(ntx-x)*follow;y+=(nty-y)*follow;
+            if(speed<.3){x=ntx;y=nty;}
+        }
+        if(!interactive && !fb.edge.empty())
+            constrainAnchor(p.x,p.y,x,y,fb.edge.data(),fb.edge.size(),fb.top,radius,minTop);
         cat.show(atlas,id,s/2,x,y);
         if(drag || t-released<.9){
             if(drag){
@@ -117,7 +148,7 @@ struct Pet {
                 ballX+=vx*dt;ballY+=vy*dt;
             }
             spin=std::fmod(spin+std::hypot(vx,vy)*dt/(tau*17*s),1.);
-            int alpha=drag?255:int(255*std::min(1.,(.9-t+released)*2));
+            int alpha=drag?179:int(179*std::min(1.,(.9-t+released)*2));
             yarn.show(atlas,frame(ball,0,spin),s/2,ballX,ballY,alpha);
             hz=60;
         }else yarn.hide();
@@ -139,13 +170,14 @@ struct App {
     void settings(bool save){
         if(save){
             std::ofstream file(prefs.c_str());
-            file<<(pet.orange?"orange":"black")<<"\n"<<pet.size<<"\n";
+            file<<(pet.orange?"orange":"black")<<"\n"<<pet.size<<"\n"<<(pet.shapes?1:0)<<"\n";
         }else{
             std::ifstream file(prefs.c_str());
-            std::string coat;int s;
+            std::string coat;int s,sh=1;
             if(file>>coat>>s){
                 pet.orange=coat=="orange";
                 if(s==55||s==78||s==116)pet.size=s;
+                if(file>>sh)pet.shapes=sh!=0;
             }
         }
     }
@@ -169,6 +201,8 @@ struct App {
         AppendMenu(m,MF_SEPARATOR,0,nullptr);
         add(55,L"小",pet.size==55);add(78,L"中",pet.size==78);add(116,L"大",pet.size==116);
         AppendMenu(m,MF_SEPARATOR,0,nullptr);
+        add(5,L"指针形状随场景变化",pet.shapes);
+        AppendMenu(m,MF_SEPARATOR,0,nullptr);
         add(3,paused?L"恢复猫猫光标":L"暂停并恢复系统指针");add(4,L"退出");
         POINT p{};GetCursorPos(&p);SetForegroundWindow(control);
         int id=TrackPopupMenu(m,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,control,nullptr);
@@ -177,6 +211,7 @@ struct App {
         if(id==4)quit=true;
         if(id==1||id==2)pet.orange=id==2;
         if(id==55||id==78||id==116)pet.size=id;
+        if(id==5){pet.shapes=!pet.shapes;laser.setAdaptive(pet.shapes);}
         if(id)settings(true);
         dirty=true;
     }
@@ -241,6 +276,7 @@ struct App {
         settings(false);
         if(benchmark)return;
         laser.init();
+        laser.setAdaptive(pet.shapes);
         RAWINPUTDEVICE mouse{1,2,RIDEV_INPUTSINK,control};
         check(RegisterRawInputDevices(&mouse,1,sizeof(mouse))!=FALSE);
         tray.cbSize=sizeof(tray);tray.hWnd=control;tray.uID=1;
