@@ -4,6 +4,7 @@ const {createCanvas} = require('@napi-rs/canvas');
 const fs = require('node:fs');
 const path = require('node:path');
 require('../../Resources/cat.js');
+globalThis.CatCalicoCanvas = createCanvas;
 require('../../Resources/calico.js');
 const yarn = Function(fs.readFileSync('../../Resources/yarn.js','utf8')+';return createYarn()')();
 const out = process.argv[2];
