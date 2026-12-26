@@ -13,6 +13,87 @@ func enableBackgroundCursor() -> Bool {
   return property(id, id, "SetsCursorInBackground" as CFString, kCFBooleanTrue) == 0
 }
 
+// Inspect only the sender of mouse input. A running remote application by
+// itself is not evidence that a person is controlling this Mac.
+struct RemoteInput {
+  private var lastPID: pid_t = -1
+  private var lastName = ""
+  private var remoteSender = false
+  private(set) var awaitingInput = true
+  private var lastRemote = -Double.infinity
+  private var uuOverlay = false
+  private(set) var active = false
+
+  static func isRemote(_ name: String) -> Bool {
+    let source = name.lowercased()
+    let names = [
+      "uuremoteserver", "uuremoteservice", "uuremote", "sunlogin", "rustdesk",
+      "todesk", "teamviewer", "anydesk", "screensharingd", "screensharingagent",
+      "ardagent", "remoting_host", "parsecd", "splashtop", "srserver", "jumpdesktopconnect",
+    ]
+    return names.contains { source.hasPrefix($0) }
+  }
+
+  mutating func inspect(_ event: NSEvent) {
+    guard let cg = event.cgEvent else { return }
+    let pid = pid_t(truncatingIfNeeded: cg.getIntegerValueField(.eventSourceUnixProcessID))
+    if lastPID != pid {
+      lastPID = pid
+      lastName = ""
+      if pid > 0 {
+        var buffer = [CChar](repeating: 0, count: 1024)
+        let count = proc_name(pid, &buffer, UInt32(buffer.count))
+        if count > 0 {
+          lastName = String(cString: buffer)
+        } else {
+          lastName =
+            NSRunningApplication(processIdentifier: pid)?.executableURL?.lastPathComponent ?? ""
+        }
+      }
+      remoteSender = pid > 0 && Self.isRemote(lastName)
+    }
+    let hardware =
+      !remoteSender && (active || awaitingInput)
+      && (pid == 0 || lastName == "WindowServer"
+        || CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .mouseMoved) < 0.1)
+      && (event.type == .mouseMoved || event.type == .leftMouseDragged)
+      && (event.deltaX != 0 || event.deltaY != 0)
+    input(remote: remoteSender, local: hardware, now: event.timestamp)
+  }
+
+  mutating func input(remote: Bool, local: Bool, now: TimeInterval) {
+    if remote || local { awaitingInput = false }
+    if remote {
+      active = true
+      lastRemote = now
+    } else if local && now - lastRemote > 0.5 {
+      active = false
+    }
+  }
+
+  // UU's host overlay appears on connection, even before the first mouse event.
+  // Only react to its rising edge so a physical mouse can take over again.
+  mutating func checkUU() {
+    guard
+      let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0)
+        as? [[String: Any]]
+    else { return }
+    let present = windows.contains { w in
+      guard w[kCGWindowOwnerName as String] as? String == "UURemoteServer",
+        let level = w[kCGWindowLayer as String] as? Int,
+        level >= Int(CGWindowLevelForKey(.cursorWindow)),
+        let bounds = w[kCGWindowBounds as String] as? [String: CGFloat],
+        let width = bounds["Width"], let height = bounds["Height"]
+      else { return false }
+      return NSScreen.screens.contains {
+        width >= $0.frame.width - 1 && height >= $0.frame.height - 1
+      }
+    }
+    if present && !uuOverlay { active = true }
+    uuOverlay = present
+  }
+}
+
 func overlay(_ rect: NSRect, level: Int) -> NSPanel {
   let panel = NSPanel(
     contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
@@ -66,7 +147,54 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     }
     return WKWebView(frame: .zero, configuration: config)
   }()
-  let supported = enableBackgroundCursor()
+  lazy var supported = enableBackgroundCursor()
+  var remote = RemoteInput()
+  var sessionTimer: Timer?
+  // Wait for the first physical movement rather than hiding an already
+  // remote user's pointer during launch, before the first event arrives.
+  var keepPointer: Bool { alwaysKeep || remote.active || remote.awaitingInput }
+  lazy var alwaysKeep = defaults.bool(forKey: "keepPointer")
+  lazy var lowPower =
+    defaults.bool(forKey: "lowPower") || CommandLine.arguments.contains("--low-power")
+  var lastRefresh = -Double.infinity
+  var lastMode = false
+
+  func updatePointerMode() {
+    guard keepPointer != lastMode else { return }
+    lastMode = keepPointer
+    if keepPointer { releaseCursor() }
+    previous = nil
+    menu()
+  }
+
+  func releaseCursor() {
+    if hidden {
+      CGDisplayShowCursor(0)
+      hidden = false
+    }
+  }
+
+  func configureRate() {
+    timer?.preferredFrameRateRange =
+      lowPower
+      ? CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+      : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+    if ready { web.evaluateJavaScript("setLowPower(\(lowPower))") }
+    lastRefresh = -Double.infinity
+  }
+
+  @objc func toggleRate() {
+    lowPower.toggle()
+    defaults.set(lowPower, forKey: "lowPower")
+    configureRate()
+    menu()
+  }
+  @objc func togglePointer() {
+    alwaysKeep.toggle()
+    defaults.set(alwaysKeep, forKey: "keepPointer")
+    updatePointerMode()
+    menu()
+  }
   let visible = dlsym(dlopen(nil, 0), "CGCursorIsVisible").map {
     unsafeBitCast($0, to: (@convention(c) () -> Bool).self)
   }
@@ -86,6 +214,16 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     status.button?.image =
       NSImage(systemSymbolName: "cat.fill", accessibilityDescription: "猫猫光标")
       ?? NSImage(systemSymbolName: "pawprint.fill", accessibilityDescription: "猫猫光标")
+    remote.checkUU()
+    lastMode = keepPointer
+    sessionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+      guard let self, !self.paused, !self.keepPointer,
+        !NSRunningApplication.runningApplications(withBundleIdentifier: "com.netease.uuremote")
+          .isEmpty
+      else { return }
+      self.remote.checkUU()
+      self.updatePointerMode()
+    }
     menu()
     dot.contentView = Laser(frame: dot.contentView!.bounds)
     web.setValue(false, forKey: "drawsBackground")
@@ -95,7 +233,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     let url = Bundle.main.url(forResource: "index", withExtension: "html")!
     web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
     let mask: NSEvent.EventTypeMask = [
-      .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .otherMouseDown,
+      .mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown,
+      .otherMouseDown,
       .scrollWheel,
     ]
     if let global = NSEvent.addGlobalMonitorForEvents(
@@ -113,12 +252,14 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       monitors.append(local)
     }
     let clock = panel.displayLink(target: self, selector: #selector(refresh(_:)))
-    clock.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
     timer = clock
+    configureRate()
     clock.add(to: .main, forMode: .common)
   }
   let benchmarkDrag = CommandLine.arguments.contains("--benchmark-drag")
   @objc func refresh(_ clock: CADisplayLink) {
+    if lowPower && clock.timestamp - lastRefresh < 1.0 / 60 - 0.002 { return }
+    lastRefresh = clock.timestamp
     if benchmarkDrag {
       let t = clock.timestamp
       move(testPoint: NSPoint(x: 650 + 220 * sin(t * 3), y: 480 + 100 * cos(t * 2)), testLeft: true)
@@ -135,7 +276,14 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       i.state = checked ? .on : .off
     }
     item(paused ? "恢复猫猫光标" : "暂停并恢复系统光标", #selector(toggle))
-    if !supported { m.addItem(withTitle: "此系统保留原指针", action: nil, keyEquivalent: "") }
+    item("低占用模式（60 帧）", #selector(toggleRate), 0, lowPower)
+    item("始终保留系统指针", #selector(togglePointer), 0, defaults.bool(forKey: "keepPointer"))
+    if remote.active {
+      m.addItem(withTitle: "远程输入 · 已保留系统指针", action: nil, keyEquivalent: "")
+    }
+    if !keepPointer && !supported {
+      m.addItem(withTitle: "此系统保留原指针", action: nil, keyEquivalent: "")
+    }
     m.addItem(.separator())
     item("黑猫", #selector(color(_:)), 0, coat == "black")
     item("橘猫", #selector(color(_:)), 1, coat == "orange")
@@ -160,14 +308,18 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
   }
   @objc func toggle() {
     paused.toggle()
-    if paused { restore() } else { move() }
+    timer?.isPaused = paused
+    if paused {
+      restore()
+    } else {
+      remote.checkUU()
+      updatePointerMode()
+      move()
+    }
     menu()
   }
   func restore() {
-    if hidden {
-      CGDisplayShowCursor(0)
-      hidden = false
-    }
+    releaseCursor()
     dot.orderOut(nil)
     panel.orderOut(nil)
     previous = nil
@@ -177,6 +329,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     if ready { web.evaluateJavaScript("stopCat()") }
   }
   func applicationWillTerminate(_ notification: Notification) {
+    sessionTimer?.invalidate()
     timer?.invalidate()
     monitors.forEach(NSEvent.removeMonitor)
     restore()
@@ -186,9 +339,14 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     previous = nil
   }
   func event(_ e: NSEvent) {
+    let before = remote.active
+    remote.inspect(e)
+    if keepPointer != lastMode { updatePointerMode() } else if before != remote.active { menu() }
+    guard !paused else { return }
     switch e.type {
+    case .mouseMoved, .leftMouseDragged: return  // coalesce movement on the display link
     case .scrollWheel: move("scroll", e.scrollingDeltaX, -e.scrollingDeltaY)
-    case .leftMouseUp, .leftMouseDragged: move()
+    case .leftMouseUp: move()
     case .leftMouseDown: move(e.modifierFlags.contains(.control) ? "right" : "left")
     case .rightMouseDown: move("right")
     default: move("both")
@@ -202,7 +360,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     // Other apps can reveal the system cursor when changing its shape.
     // Release our previous hide before renewing it to keep counts balanced.
     let now = ProcessInfo.processInfo.systemUptime
-    if hidden && now >= nextCheck {
+    if !keepPointer && hidden && now >= nextCheck {
       nextCheck = now + 0.008
       if visible?() == true {
         CGDisplayShowCursor(0)
@@ -230,7 +388,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     } else if !dot.isVisible {
       dot.orderFrontRegardless()
     }
-    if drawn && supported && !hidden { hidden = CGDisplayHideCursor(0) == .success }
+    if drawn && !keepPointer && supported && !hidden { hidden = CGDisplayHideCursor(0) == .success }
     guard
       let frame = NSScreen.screens.first(where: { $0.frame.contains(p) })?.frame ?? screen
         ?? NSScreen.main?.frame
@@ -270,6 +428,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     switch message.body as? String {
     case "ready":
       ready = true
+      configureRate()
       move()
     case "drawn":
       drawn = true
@@ -277,12 +436,13 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       move()
       if CommandLine.arguments.contains("--self-test") {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-          let active = self.hidden && self.visible?() == false
+          let active = self.hidden != self.keepPointer && self.visible?() == self.keepPointer
           self.toggle()
           let restored = !self.dot.isVisible && !self.panel.isVisible && self.visible?() == true
           self.toggle()
-          let resumed = self.dot.isVisible && self.panel.isVisible && self.visible?() == false
-          print("hide", active, "pause", restored, "resume", resumed)
+          let resumed =
+            self.dot.isVisible && self.panel.isVisible && self.visible?() == self.keepPointer
+          print("remote", self.remote.active, "mode", active, "pause", restored, "resume", resumed)
           self.timer?.invalidate()
           let p = NSPoint(x: 400, y: 480)
           let q = NSPoint(x: 450, y: 480)

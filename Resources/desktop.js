@@ -6,7 +6,23 @@ canvas.width = canvas.height = 300 * ratio;
 ctx.scale(ratio, ratio);
 let cat, last, lastMove, frame, reported;
 let frameCount = 0, started = 0, worst = 0;
+// The macOS low-power toggle caps drawing even if the display schedules
+// requestAnimationFrame at its native refresh rate.
+let limited = false, nextDraw = 0;
+function setLowPower(enabled) {
+    limited = enabled;
+    nextDraw = frameCount = started = worst = 0;
+}
 function tick(now) {
+    if (limited) {
+        if (now + 2 < nextDraw) {
+            frame = requestAnimationFrame(tick);
+            return;
+        }
+        const interval = 1000 / 60;
+        if (!nextDraw || now - nextDraw > interval) nextDraw = now;
+        nextDraw += interval;
+    }
     if (!started) started = now;
     if (now > started + 500) {
         frameCount++;
@@ -55,6 +71,7 @@ function input(x,y,coat,scale,action,dx,dy) {
     else if (action) cat.press(action,x,y,now);
 }
 function stopCat() {
+    nextDraw = frameCount = started = worst = 0;
     cancelAnimationFrame(frame);
     held = false;
     yarn = cat = lastMove = null;
