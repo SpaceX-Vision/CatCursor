@@ -4,7 +4,12 @@
 #include <shellscalingapi.h>
 #include <chrono>
 #include <string>
+#include <vector>
 #include <fstream>
+extern "C"{
+#include <hidsdi.h>
+#include <hidpi.h>
+}
 #include "graphics.h"
 #include "laser.h"
 
@@ -180,11 +185,107 @@ struct App {
         if(id)settings(true);
         dirty=true;
     }
+    // Touchpad scrolling does not always reach us as mouse input: for some
+    // apps (豆包) Windows turns a two-finger scroll into "high precision wheel"
+    // raw input, but pointer-aware apps (Chrome, Firefox, WorkBuddy/Electron)
+    // consume it as WM_POINTERWHEEL and emit no wheel raw event at all. The
+    // Windows Precision Touchpad HID collection (usage 0x0D/0x05) reports the
+    // raw finger contacts globally, so read those directly and turn
+    // two-finger swipes into the same roll animation.
+    struct PtpDev {
+        HANDLE h=nullptr;
+        std::vector<BYTE> raw;
+        PHIDP_PREPARSED_DATA pp=nullptr;
+        USHORT links=0;
+        double rangeX=0,rangeY=0;
+    };
+    std::vector<PtpDev> ptp;
+    bool ptpTrack=false;
+    double ptpPrevX=0,ptpPrevY=0,ptpAccX=0,ptpAccY=0,ptpAccT=-1,ptpLast=-10;
+    PtpDev* ptpDevice(HANDLE h){
+        for(auto& d:ptp)if(d.h==h)return d.pp?&d:nullptr;
+        PtpDev d;d.h=h;
+        UINT sz=0;
+        if(GetRawInputDeviceInfoW(h,RIDI_PREPARSEDDATA,nullptr,&sz)!=UINT(-1)&&sz){
+            d.raw.resize(sz);
+            if(GetRawInputDeviceInfoW(h,RIDI_PREPARSEDDATA,d.raw.data(),&sz)!=UINT(-1)){
+                d.pp=reinterpret_cast<PHIDP_PREPARSED_DATA>(d.raw.data());
+                HIDP_CAPS caps{};
+                if(HidP_GetCaps(d.pp,&caps)!=HIDP_STATUS_SUCCESS||caps.UsagePage!=0x0D||caps.Usage!=0x05){
+                    d.pp=nullptr;
+                }else{
+                    d.links=caps.NumberLinkCollectionNodes;
+                    USHORT n=caps.NumberInputValueCaps;
+                    std::vector<HIDP_VALUE_CAPS> vc(n?n:1);
+                    if(n&&HidP_GetValueCaps(HidP_Input,vc.data(),&n,d.pp)==HIDP_STATUS_SUCCESS)
+                        for(USHORT i=0;i<n;i++){
+                            if(vc[i].IsRange||vc[i].UsagePage!=0x01)continue;
+                            if(vc[i].NotRange.Usage==0x30&&!d.rangeX)d.rangeX=vc[i].LogicalMax;
+                            if(vc[i].NotRange.Usage==0x31&&!d.rangeY)d.rangeY=vc[i].LogicalMax;
+                        }
+                    if(d.rangeX<=0)d.rangeX=4096;
+                    if(d.rangeY<=0)d.rangeY=4096;
+                }
+            }
+        }
+        ptp.push_back(std::move(d));
+        return ptp.back().pp?&ptp.back():nullptr;
+    }
+    void touchInput(const RAWINPUT* ri){
+        const auto& hd=ri->data.hid;
+        if(!hd.dwSizeHid||!hd.dwCount)return;
+        PtpDev* d=ptpDevice(ri->header.hDevice);
+        if(!d)return;
+        double t=now();
+        for(DWORD c=0;c<hd.dwCount;c++){
+            const BYTE* report=hd.bRawData+c*hd.dwSizeHid;
+            double sx=0,sy=0;int n=0;
+            for(USHORT link=1;link<d->links&&n<16;link++){
+                USHORT us[16];ULONG un=16;
+                if(HidP_GetUsages(HidP_Input,0x0D,link,us,&un,d->pp,(PCHAR)report,hd.dwSizeHid)!=HIDP_STATUS_SUCCESS)continue;
+                bool tip=false;
+                for(ULONG k=0;k<un;k++)if(us[k]==0x42)tip=true;
+                if(!tip)continue;
+                ULONG x=0,y=0;
+                if(HidP_GetUsageValue(HidP_Input,0x01,link,0x30,&x,d->pp,(PCHAR)report,hd.dwSizeHid)!=HIDP_STATUS_SUCCESS)continue;
+                if(HidP_GetUsageValue(HidP_Input,0x01,link,0x31,&y,d->pp,(PCHAR)report,hd.dwSizeHid)!=HIDP_STATUS_SUCCESS)continue;
+                sx+=x;sy+=y;n++;
+            }
+            if(n!=2){ptpTrack=false;ptpAccX=ptpAccY=0;continue;}
+            double cx=sx/2,cy=sy/2;
+            if(ptpTrack&&t-ptpLast<.12){
+                double dx=(cx-ptpPrevX)/d->rangeX,dy=(cy-ptpPrevY)/d->rangeY;
+                // Ignore implausible single-frame jumps (contact re-ordering).
+                if(std::fabs(dx)<.25&&std::fabs(dy)<.25){ptpAccX+=dx;ptpAccY+=dy;}
+            }else{
+                ptpAccX=ptpAccY=0;ptpAccT=t;
+            }
+            ptpTrack=true;ptpPrevX=cx;ptpPrevY=cy;ptpLast=t;
+            // Only count motion within a half-second window so slow drift of
+            // resting fingers cannot accumulate into a scroll.
+            if(t-ptpAccT>.5){ptpAccX=ptpAccY=0;ptpAccT=t;}
+            // ~4% of the touchpad span: a real swipe reaches it within a few
+            // frames while ghost edge contacts stay below 2%.
+            constexpr double threshold=.04;
+            if(std::fabs(ptpAccY)>=threshold||std::fabs(ptpAccX)>=threshold){
+                ptpAccX=ptpAccY=0;ptpAccT=t;
+                if(pet.action.first!=black_roll.first||t-pet.actionTime>=.64){
+                    pet.play(black_roll,.64,t);dirty=true;
+                }
+            }
+        }
+    }
+    std::vector<BYTE> rawbuf;
     void input(HRAWINPUT h){
         if(paused||benchmark)return;
-        RAWINPUT ri{};UINT len=sizeof(ri);
-        if(GetRawInputData(h,RID_INPUT,&ri,&len,sizeof(RAWINPUTHEADER))==UINT(-1))return;
-        auto& m=ri.data.mouse;
+        UINT len=0;
+        GetRawInputData(h,RID_INPUT,nullptr,&len,sizeof(RAWINPUTHEADER));
+        if(len<sizeof(RAWINPUT))len=sizeof(RAWINPUT);
+        if(rawbuf.size()<len)rawbuf.resize(len);
+        if(GetRawInputData(h,RID_INPUT,rawbuf.data(),&len,sizeof(RAWINPUTHEADER))==UINT(-1))return;
+        auto* ri=reinterpret_cast<RAWINPUT*>(rawbuf.data());
+        if(ri->header.dwType==RIM_TYPEHID){touchInput(ri);return;}
+        auto& m=ri->data.mouse;
         auto f=m.usButtonFlags;
         if(!f&&!m.lLastX&&!m.lLastY)return;
         dirty=true;
@@ -243,6 +344,10 @@ struct App {
         laser.init();
         RAWINPUTDEVICE mouse{1,2,RIDEV_INPUTSINK,control};
         check(RegisterRawInputDevices(&mouse,1,sizeof(mouse))!=FALSE);
+        // Precision touchpad contacts (usage 0x0D/0x05), best effort: systems
+        // without such a device simply never deliver these reports.
+        RAWINPUTDEVICE touchpad{0x0D,0x05,RIDEV_INPUTSINK,control};
+        RegisterRawInputDevices(&touchpad,1,sizeof(touchpad));
         tray.cbSize=sizeof(tray);tray.hWnd=control;tray.uID=1;
         tray.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP;tray.uCallbackMessage=WM_APP+1;
         tray.hIcon=LoadIcon(instance,MAKEINTRESOURCE(101));
