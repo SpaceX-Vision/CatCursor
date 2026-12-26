@@ -1,0 +1,42 @@
+<!doctype html><meta charset="utf-8">
+<title>CatCursor coat regression</title>
+<canvas width="180" height="180"></canvas><pre id="result">running</pre>
+<script src="../Resources/cat.js"></script>
+<script>
+const g=document.querySelector("canvas").getContext("2d",{willReadFrequently:true});
+const draw=(coat,key,angle,t)=>{
+    g.clearRect(0,0,180,180);
+    const pose=CatClips.clips[key].pose(t,angle);
+    pose.root.yaw+=angle;
+    CatRig.draw(g,pose,{coat,x:90,y:130,scale:1,shadow:false,fx:false});
+    return g.getImageData(0,0,180,180).data;
+};
+const baseline = {};
+for(const coat of ["black","orange"]) baseline[coat]=draw(coat,"idle",.3,.2);
+</script>
+<script src="../Resources/calico.js"></script>
+<script>
+try {
+    const eq=(a,b)=>a.every((v,i)=>v===b[i]);
+    for(const coat of ["black","orange"])
+        if(!eq(baseline[coat],draw(coat,"idle",.3,.2))) throw Error("Existing coat changed: "+coat);
+    const keys=["idle","walk","run","stretch","pawLeft","pawRight","pawBoth","sit","lieDown","sleep","wake","roll","spinFall","purr360"];
+    let count=0,triColor=0;
+    for(const key of keys)for(let a=0;a<8;a++)for(const t of [.15,.65]) {
+        const pixels=draw("calico",key,a*Math.PI/4,t);
+        let white=0,orange=0,black=0,visible=0;
+        for(let i=0;i<pixels.length;i+=4) {
+            if(pixels[i+3]<200)continue;
+            visible++;
+            if(pixels[i]===242&&pixels[i+1]===233&&pixels[i+2]===220)white++;
+            if(pixels[i]===221&&pixels[i+1]===136&&pixels[i+2]===61)orange++;
+            if(pixels[i]===40&&pixels[i+1]===37&&pixels[i+2]===35)black++;
+        }
+        if(!visible||!white)throw Error("Empty coat: "+key+" "+a);
+        if(orange>0&&black>0)triColor++;
+        count++;
+    }
+    if(triColor<count*.80)throw Error("Too few three-color poses: "+triColor+"/"+count);
+    document.querySelector("#result").textContent="PASS: "+count+" calico frames, "+triColor+" show all three colors; black/orange unchanged.";
+} catch(e) {document.querySelector("#result").textContent="FAIL: "+e.stack;}
+</script>

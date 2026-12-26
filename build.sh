@@ -11,7 +11,7 @@ for size in 16 32 128 256 512; do
     sips -z $((size*2)) $((size*2)) Assets/AppIcon.png --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/AppIcon.icns"
-cp Resources/{index.html,cat.js,yarn.js,desktop.js} LICENSE "$app/Contents/Resources/"
+cp Resources/{index.html,cat.js,calico.js,yarn.js,desktop.js} LICENSE "$app/Contents/Resources/"
 cp Info.plist "$app/Contents/"
 arch=$(uname -m)
 xcrun swiftc -O -target "$arch-apple-macosx14.0" main.swift -o "$app/Contents/MacOS/CatCursor"
