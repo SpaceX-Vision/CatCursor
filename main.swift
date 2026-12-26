@@ -1,5 +1,4 @@
 import Cocoa
-import WebKit
 
 // A background menu bar app otherwise gets success even while the arrow stays visible.
 func enableBackgroundCursor() -> Bool {
@@ -123,37 +122,48 @@ final class Laser: NSView {
   }
 }
 
-final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
+enum PointerMode: String, CaseIterable {
+  case system, laser, both
+
+  var title: String {
+    switch self {
+    case .system: return "系统指针（无红点）"
+    case .laser: return "激光红点"
+    case .both: return "系统指针和红点"
+    }
+  }
+}
+
+final class App: NSObject, NSApplicationDelegate {
   let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   let dot = overlay(NSRect(x: 0, y: 0, width: 24, height: 24), level: 0)
-  let panel = overlay(.zero, level: -1)
-  let web: WKWebView = {
-    let config = WKWebViewConfiguration()
-    // WebKit otherwise limits canvas requestAnimationFrame to about 60 Hz.
-    // This preference belongs to this WKWebView only.
-    let prefs = config.preferences
-    let api = WKPreferences.self as AnyObject
-    let features = NSSelectorFromString("_features")
-    let setter = NSSelectorFromString("_setEnabled:forFeature:")
-    if api.responds(to: features), prefs.responds(to: setter),
-      let list = api.perform(features)?.takeUnretainedValue() as? [NSObject],
-      let cap = list.first(where: {
-        $0.responds(to: NSSelectorFromString("key"))
-          && $0.value(forKey: "key") as? String == "PreferPageRenderingUpdatesNear60FPSEnabled"
-      })
-    {
-      typealias SetFeature = @convention(c) (NSObject, Selector, Bool, NSObject) -> Void
-      unsafeBitCast(prefs.method(for: setter), to: SetFeature.self)(prefs, setter, false, cap)
-    }
-    return WKWebView(frame: .zero, configuration: config)
-  }()
+  let panel = overlay(NSRect(x: 0, y: 0, width: 320, height: 320), level: -2)
+  let ball = overlay(NSRect(x: 0, y: 0, width: 224, height: 224), level: -1)
+  let sprite = SpriteView()
+  let ballSprite = SpriteView()
+  var animator: Animator?
+  var yarn: Yarn?
+  var currentPet: Pet?
+  var lastDraw = -Double.infinity
+  var statsStart = 0.0
+  var cachedRig: Rig?
+  let benchmark = CommandLine.arguments.contains("--benchmark")
   lazy var supported = enableBackgroundCursor()
   var remote = RemoteInput()
   var sessionTimer: Timer?
   // Wait for the first physical movement rather than hiding an already
   // remote user's pointer during launch, before the first event arrives.
-  var keepPointer: Bool { alwaysKeep || remote.active || remote.awaitingInput }
-  lazy var alwaysKeep = defaults.bool(forKey: "keepPointer")
+  var keepPointer: Bool { pointerMode != .laser || remote.active || remote.awaitingInput }
+  lazy var pointerMode: PointerMode = {
+    if let mode = PointerMode(rawValue: defaults.string(forKey: "pointerMode") ?? "") {
+      return mode
+    }
+    // Preserve the old explicit preference when upgrading.
+    if let keep = defaults.object(forKey: "keepPointer") as? Bool {
+      return keep ? .both : .laser
+    }
+    return .system
+  }()
   lazy var lowPower =
     defaults.bool(forKey: "lowPower") || CommandLine.arguments.contains("--low-power")
   var lastRefresh = -Double.infinity
@@ -179,7 +189,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       lowPower
       ? CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
       : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-    if ready { web.evaluateJavaScript("setLowPower(\(lowPower))") }
+    statsStart = 0
     lastRefresh = -Double.infinity
   }
 
@@ -189,17 +199,19 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     configureRate()
     menu()
   }
-  @objc func togglePointer() {
-    alwaysKeep.toggle()
-    defaults.set(alwaysKeep, forKey: "keepPointer")
+  @objc func selectPointer(_ item: NSPopUpButton) {
+    pointerMode = PointerMode.allCases[item.indexOfSelectedItem]
+    defaults.set(pointerMode.rawValue, forKey: "pointerMode")
     updatePointerMode()
+    previous = nil
+    move()
     menu()
   }
   let visible = dlsym(dlopen(nil, 0), "CGCursorIsVisible").map {
     unsafeBitCast($0, to: (@convention(c) () -> Bool).self)
   }
   var nextCheck: TimeInterval = 0
-  var hidden = false, paused = false, ready = false, drawn = false
+  var hidden = false, paused = false
   var screen: NSRect?
   var previous: NSPoint?
   var pressOrigin: NSPoint?
@@ -207,10 +219,33 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
   var timer: CADisplayLink?
   var monitors = [Any]()
   let defaults = UserDefaults.standard
-  var coat: String { defaults.string(forKey: "coat") ?? "black" }
-  var scale: Double { defaults.double(forKey: "scale") }
+  // Keep the existing preference key for black and orange cat users.
+  lazy var pet = Pet(rawValue: defaults.string(forKey: "coat") ?? "") ?? .black
+  lazy var scale = min(1.16, max(0.55, defaults.double(forKey: "scale")))
+  var opacity: Int { min(100, max(10, defaults.integer(forKey: "opacity"))) }
+  func applyOpacity() {
+    // The yarn and laser have independent layers and should remain visible.
+    panel.alphaValue = Double(opacity) / 100
+  }
+  @objc func changeOpacity(_ slider: NSSlider) {
+    defaults.set(Int(slider.doubleValue.rounded()), forKey: "opacity")
+    opacityLabel.stringValue = "\(opacity)%"
+    applyOpacity()
+  }
+
+  lazy var opacityLabel = NSTextField(labelWithString: "\(opacity)%")
+  lazy var opacitySlider: NSSlider = {
+    let slider = NSSlider(value: Double(opacity), minValue: 10, maxValue: 100,
+                          target: self, action: #selector(changeOpacity(_:)))
+    slider.isContinuous = true
+    slider.setAccessibilityLabel("宠物不透明度")
+    slider.widthAnchor.constraint(equalToConstant: 140).isActive = true
+    return slider
+  }()
+
   func applicationDidFinishLaunching(_ note: Notification) {
-    defaults.register(defaults: ["scale": 0.78])
+    defaults.register(defaults: ["scale": 0.78, "opacity": 100])
+    status.isVisible = !defaults.bool(forKey: "hideMenuBarIcon")
     status.button?.image =
       NSImage(systemSymbolName: "cat.fill", accessibilityDescription: "猫猫光标")
       ?? NSImage(systemSymbolName: "pawprint.fill", accessibilityDescription: "猫猫光标")
@@ -226,14 +261,13 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     }
     menu()
     dot.contentView = Laser(frame: dot.contentView!.bounds)
-    web.setValue(false, forKey: "drawsBackground")
-    web.configuration.userContentController.add(self, name: "status")
-    web.navigationDelegate = self
-    panel.contentView = web
-    let url = Bundle.main.url(forResource: "index", withExtension: "html")!
-    web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+    panel.contentView = sprite
+    ball.contentView = ballSprite
+    applyOpacity()
+    move()
     let mask: NSEvent.EventTypeMask = [
       .mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown,
+      .rightMouseDragged, .otherMouseDragged,
       .otherMouseDown,
       .scrollWheel,
     ]
@@ -254,12 +288,35 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     let clock = panel.displayLink(target: self, selector: #selector(refresh(_:)))
     timer = clock
     configureRate()
+    clock.isPaused = paused
     clock.add(to: .main, forMode: .common)
+    if CommandLine.arguments.contains("--self-test") {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.selfTest() }
+      return
+    }
+    let event = NSAppleEventManager.shared().currentAppleEvent
+    if !status.isVisible && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue != keyAELaunchedAsLogInItem {
+      showSettings()
+    }
   }
   let benchmarkDrag = CommandLine.arguments.contains("--benchmark-drag")
   @objc func refresh(_ clock: CADisplayLink) {
     if lowPower && clock.timestamp - lastRefresh < 1.0 / 60 - 0.002 { return }
     lastRefresh = clock.timestamp
+    if statsStart == 0 { statsStart = clock.timestamp + 0.5 }
+    if clock.timestamp <= statsStart {
+      sprite.resetStats()
+    } else if clock.timestamp - statsStart >= 3 {
+      let fps = Double(sprite.frames) / (clock.timestamp - statsStart)
+      let ms = sprite.worstInterval * 1000
+      status.button?.toolTip = String(format: "宠物动画 · %.1f FPS · 最长帧间隔 %.1f ms", fps, ms)
+      if benchmarkDrag || benchmark {
+        print(String(format: "fps %.1f worstMs %.1f", fps, ms))
+        quit()
+        return
+      }
+      statsStart = 0
+    }
     if benchmarkDrag {
       let t = clock.timestamp
       move(testPoint: NSPoint(x: 650 + 220 * sin(t * 3), y: 480 + 100 * cos(t * 2)), testLeft: true)
@@ -267,45 +324,32 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       move()
     }
   }
+  lazy var settingsWindow = makeSettingsWindow()
+  lazy var loginButton = NSButton(checkboxWithTitle: "登录时自启动", target: self, action: #selector(toggleLogin))
+  lazy var pauseButton = NSButton(title: pauseTitle, target: self, action: #selector(toggle))
+  var pauseTitle: String { paused ? "恢复猫猫光标" : "暂停猫猫光标" }
+
   func menu() {
     let m = NSMenu()
-    func item(_ title: String, _ action: Selector, _ tag: Int = 0, _ checked: Bool = false) {
-      let i = m.addItem(withTitle: title, action: action, keyEquivalent: "")
-      i.target = self
-      i.tag = tag
-      i.state = checked ? .on : .off
+    func item(_ title: String, _ action: Selector) {
+      m.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
     }
-    item(paused ? "恢复猫猫光标" : "暂停并恢复系统光标", #selector(toggle))
-    item("低占用模式（60 帧）", #selector(toggleRate), 0, lowPower)
-    item("始终保留系统指针", #selector(togglePointer), 0, defaults.bool(forKey: "keepPointer"))
+    m.delegate = self
+    item("设置…", #selector(showSettings))
+    item("登录时自启动", #selector(toggleLogin))
+    item(pauseTitle, #selector(toggle))
+    pauseButton.title = pauseTitle
     if remote.active {
       m.addItem(withTitle: "远程输入 · 已保留系统指针", action: nil, keyEquivalent: "")
-    }
-    if !keepPointer && !supported {
+    } else if !keepPointer && !supported {
       m.addItem(withTitle: "此系统保留原指针", action: nil, keyEquivalent: "")
-    }
-    m.addItem(.separator())
-    item("黑猫", #selector(color(_:)), 0, coat == "black")
-    item("橘猫", #selector(color(_:)), 1, coat == "orange")
-    m.addItem(.separator())
-    for (n, title) in [(55, "小"), (78, "中"), (116, "大")] {
-      item(title, #selector(size(_:)), n, scale == Double(n) / 100)
     }
     m.addItem(.separator())
     item("退出猫猫光标", #selector(quit))
     status.menu = m
   }
+
   @objc func quit() { NSApp.terminate(nil) }
-  @objc func color(_ item: NSMenuItem) {
-    defaults.set(item.tag == 0 ? "black" : "orange", forKey: "coat")
-    previous = nil
-    menu()
-  }
-  @objc func size(_ item: NSMenuItem) {
-    defaults.set(Double(item.tag) / 100, forKey: "scale")
-    previous = nil
-    menu()
-  }
   @objc func toggle() {
     paused.toggle()
     timer?.isPaused = paused
@@ -326,7 +370,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     pressOrigin = nil
     dragging = false
     screen = nil
-    if ready { web.evaluateJavaScript("stopCat()") }
+    ball.orderOut(nil)
+    animator = nil
+    yarn = nil
+    statsStart = 0
   }
   func applicationWillTerminate(_ notification: Notification) {
     sessionTimer?.invalidate()
@@ -344,19 +391,26 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     if keepPointer != lastMode { updatePointerMode() } else if before != remote.active { menu() }
     guard !paused else { return }
     switch e.type {
-    case .mouseMoved, .leftMouseDragged: return  // coalesce movement on the display link
-    case .scrollWheel: move("scroll", e.scrollingDeltaX, -e.scrollingDeltaY)
+    case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+      // Move only the laser on input. Advance the pet on the display link.
+      if dot.isVisible { positionLaser(at: NSEvent.mouseLocation) }
+      return
+    case .scrollWheel: move(.roll)
     case .leftMouseUp: move()
-    case .leftMouseDown: move(e.modifierFlags.contains(.control) ? "right" : "left")
-    case .rightMouseDown: move("right")
-    default: move("both")
+    case .leftMouseDown: move(e.modifierFlags.contains(.control) ? .pawRight : .pawLeft)
+    case .rightMouseDown: move(.pawRight)
+    default: move(.pawBoth)
     }
   }
+  func positionLaser(at p: NSPoint) {
+    let origin = NSPoint(x: p.x - 12, y: p.y - 12)
+    if dot.frame.origin != origin { dot.setFrameOrigin(origin) }
+  }
   func move(
-    _ action: String = "", _ dx: CGFloat = 0, _ dy: CGFloat = 0, testPoint: NSPoint? = nil,
+    _ action: Motion? = nil, testPoint: NSPoint? = nil,
     testLeft: Bool? = nil
   ) {
-    guard ready, !paused else { return }
+    guard !paused else { return }
     // Other apps can reveal the system cursor when changing its shape.
     // Release our previous hide before renewing it to keep counts balanced.
     let now = ProcessInfo.processInfo.systemUptime
@@ -380,100 +434,90 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       dragging = false
       pressOrigin = nil
     }
-    guard p != previous || !action.isEmpty || dragging != wasDragging else { return }
+    let changed = p != previous || action != nil || dragging != wasDragging
     previous = p
-    dot.setFrameOrigin(NSPoint(x: p.x - 12, y: p.y - 12))
-    if dragging {
+    if pointerMode == .system || dragging {
       if dot.isVisible { dot.orderOut(nil) }
-    } else if !dot.isVisible {
-      dot.orderFrontRegardless()
+    } else {
+      positionLaser(at: p)
+      if !dot.isVisible { dot.orderFrontRegardless() }
     }
-    if drawn && !keepPointer && supported && !hidden { hidden = CGDisplayHideCursor(0) == .success }
-    guard
-      let frame = NSScreen.screens.first(where: { $0.frame.contains(p) })?.frame ?? screen
-        ?? NSScreen.main?.frame
-    else { return }
-    if screen != frame {
-      screen = frame
-      panel.setFrame(frame, display: true)
-      panel.orderFrontRegardless()
-      web.evaluateJavaScript("stopCat()")
-    }
-    let command = dragging ? "drag" : (wasDragging ? "drop" : action)
-    web.evaluateJavaScript(
-      "input(\(p.x-frame.minX),\(frame.maxY-p.y),'\(coat)',\(scale),'\(command)',\(dx),\(dy))"
-    ) { [weak self] _, error in
-      if let error { self?.fail(error.localizedDescription) }
-    }
-  }
-  func fail(_ error: String) {
-    NSLog("CatCursor: %@", error)
-    paused = true
-    restore()
-    menu()
-    status.button?.toolTip = error
-  }
-  func userContentController(
-    _ controller: WKUserContentController, didReceive message: WKScriptMessage
-  ) {
-    if let info = message.body as? String, info.hasPrefix("fps ") {
-      status.button?.toolTip =
-        "猫咪动画 · " + info.replacingOccurrences(of: "worstMs", with: "最长帧间隔 (ms)")
-      if benchmarkDrag || CommandLine.arguments.contains("--benchmark") {
-        print(info)
-        quit()
+    if screen?.contains(p) != true {
+      guard let frame = NSScreen.screens.first(where: { $0.frame.contains(p) })?.frame
+        ?? screen ?? NSScreen.main?.frame else { return }
+      if frame != screen {
+        screen = frame
+        animator = nil
+        yarn = nil
       }
-      return
     }
-    switch message.body as? String {
-    case "ready":
-      ready = true
-      configureRate()
-      move()
-    case "drawn":
-      drawn = true
-      previous = nil
-      move()
-      if CommandLine.arguments.contains("--self-test") {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-          let active = self.hidden != self.keepPointer && self.visible?() == self.keepPointer
-          self.toggle()
-          let restored = !self.dot.isVisible && !self.panel.isVisible && self.visible?() == true
-          self.toggle()
-          let resumed =
-            self.dot.isVisible && self.panel.isVisible && self.visible?() == self.keepPointer
-          print("remote", self.remote.active, "mode", active, "pause", restored, "resume", resumed)
-          self.timer?.invalidate()
-          let p = NSPoint(x: 400, y: 480)
-          let q = NSPoint(x: 450, y: 480)
-          self.move("left", testPoint: p, testLeft: true)
-          let click = self.dot.isVisible
-          self.move(testPoint: q, testLeft: true)
-          let drag = !self.dot.isVisible && self.dragging
-          DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            self.web.evaluateJavaScript("held && grabbed && !ballCanvas.hidden && !!yarn") {
-              value, error in
-              print("click", click, "drag", drag, "yarn", value as? Bool == true)
-              self.move(testPoint: q, testLeft: false)
-              print("laser restored", self.dot.isVisible && !self.dragging)
-              DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
-                self.web.evaluateJavaScript("!held && !yarn && ballCanvas.hidden") { result, _ in
-                  print("fade", result as? Bool == true)
-                  self.quit()
-                }
-              }
-            }
-          }
+    guard let screen else { return }
+    let point = Point(p.x - screen.minX, screen.maxY - p.y)
+    let bounds = Point(screen.width, screen.height)
+    if animator == nil || currentPet != pet {
+      do {
+        if cachedRig == nil || currentPet?.rigName != pet.rigName {
+          let directory = Bundle.main.resourceURL!.appendingPathComponent("Poses")
+          cachedRig = try Rig.load(pet.rigName, from: directory)
         }
+        guard let rig = cachedRig else { return }
+        animator = Animator(rig: rig, point: point, now: now, scale: scale * rig.scale)
+        currentPet = pet
+      } catch {
+        NSLog("CatCursor: %@", error.localizedDescription)
+        paused = true
+        timer?.isPaused = true
+        restore()
+        menu()
+        status.button?.toolTip = "无法加载宠物动画"
+        return
       }
-    default: fail(String(describing: message.body))
     }
-  }
-  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-    ready = false
-    drawn = false
-    restore()
-    webView.reload()
+    if !keepPointer && supported && !hidden { hidden = CGDisplayHideCursor(0) == .success }
+
+    // Continue sampling the cursor, but redraw stationary poses less frequently.
+    if !changed && yarn == nil && !benchmark {
+      let interval: Double
+      switch animator?.motion {
+      case .sleep: interval = 1.0 / 12
+      case .sit, .idle: interval = 1.0 / 30
+      default: interval = 0
+      }
+      if now - lastDraw < interval - 0.001 { return }
+    }
+    lastDraw = now
+    if let action { animator?.play(action, now: now) }
+    guard let rig = cachedRig else { return }
+    let size = scale * rig.scale
+    animator?.advance(to: point, now: now, bounds: bounds, scale: size, dragging: dragging)
+    guard let petFrame = animator else { return }
+    let camera = Camera(petFrame.yaw)
+    sprite.show(at: petFrame.position, on: screen) { [pet] brush in
+      brush.ctx.scaleBy(x: size, y: size)
+      PetDrawing(pet: pet, rig: petFrame.rig, pose: petFrame.pose, camera: camera,
+                 time: now, brush: brush).draw()
+    }
+
+    var grip: Point?
+    if dragging {
+      if !wasDragging || yarn == nil { yarn = Yarn(point: point, scale: size, now: now) }
+      let paws = (petFrame.pose.leg(0).last! + petFrame.pose.leg(1).last!) * 0.5
+      let contact = camera.project(paws) + Point(camera.sine, camera.cosine * Camera.sinElevation) * 11
+      let offset = petFrame.position + contact * size - point
+      // Keep the ball near the click position even on sudden jumps or at screen edges.
+      grip = point + offset * min(1, 10 * size / max(0.001, offset.length))
+    }
+    yarn?.advance(grip: grip, now: now, bounds: bounds)
+    if let ballFrame = yarn, ballFrame.opacity > 0 {
+      let depth = dragging && camera.cosine < -0.45 ? -1 : 1
+      let level = NSWindow.Level(rawValue: panel.level.rawValue + depth)
+      if ball.level != level { ball.level = level }
+      ball.alphaValue = ballFrame.opacity
+      ballSprite.show(at: ballFrame.center, on: screen) { ballFrame.draw($0) }
+    } else {
+      yarn = nil
+      if ball.isVisible { ball.orderOut(nil) }
+    }
   }
 }
 let app = NSApplication.shared

@@ -52,7 +52,10 @@ function tick(now) {
 }
 function input(x,y,coat,scale,action,dx,dy) {
     const now = performance.now();
+    // The rig and the species-specific animation clips have separate selectors.
     CatRig.coat = coat;
+    CatClips.animal = CatRig.animal;
+    scale *= CatRig.ANIMALS[CatRig.animal].scale;
     if (!cat) {
         cat = CatController.create({x,y,scale});
         cat.setBounds(innerWidth,innerHeight);
