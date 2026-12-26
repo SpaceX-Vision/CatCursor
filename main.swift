@@ -232,8 +232,29 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
   let defaults = UserDefaults.standard
   var coat: String { defaults.string(forKey: "coat") ?? "black" }
   var scale: Double { defaults.double(forKey: "scale") }
+  var opacity: Int { min(100, max(10, defaults.integer(forKey: "opacity"))) }
+  func applyOpacity() {
+    // The yarn and laser have independent layers and should remain visible.
+    if ready { web.evaluateJavaScript("canvas.style.opacity = '\(Double(opacity) / 100)'") }
+  }
+  @objc func changeOpacity(_ slider: NSSlider) {
+    defaults.set(Int(slider.doubleValue.rounded()), forKey: "opacity")
+    opacityLabel.stringValue = "\(opacity)%"
+    applyOpacity()
+  }
+
+  lazy var opacityLabel = NSTextField(labelWithString: "\(opacity)%")
+  lazy var opacitySlider: NSSlider = {
+    let slider = NSSlider(value: Double(opacity), minValue: 10, maxValue: 100,
+                          target: self, action: #selector(changeOpacity(_:)))
+    slider.isContinuous = true
+    slider.setAccessibilityLabel("猫咪不透明度")
+    slider.widthAnchor.constraint(equalToConstant: 140).isActive = true
+    return slider
+  }()
+
   func applicationDidFinishLaunching(_ note: Notification) {
-    defaults.register(defaults: ["scale": 0.78])
+    defaults.register(defaults: ["scale": 0.78, "opacity": 100])
     status.button?.image =
       NSImage(systemSymbolName: "cat.fill", accessibilityDescription: "猫猫光标")
       ?? NSImage(systemSymbolName: "pawprint.fill", accessibilityDescription: "猫猫光标")
@@ -318,6 +339,13 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     for (n, title) in [(55, "小"), (78, "中"), (116, "大")] {
       item(title, #selector(size(_:)), n, scale == Double(n) / 100)
     }
+    m.addItem(.separator())
+    let opacityItem = NSMenuItem()
+    let controls = NSStackView(views: [NSTextField(labelWithString: "不透明度"), opacitySlider, opacityLabel])
+    controls.edgeInsets = NSEdgeInsets(top: 6, left: 16, bottom: 6, right: 16)
+    controls.setFrameSize(controls.fittingSize)
+    opacityItem.view = controls
+    m.addItem(opacityItem)
     m.addItem(.separator())
     item("退出猫猫光标", #selector(quit))
     status.menu = m
@@ -462,6 +490,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     switch message.body as? String {
     case "ready":
       ready = true
+      applyOpacity()
       configureRate()
       move()
     case "drawn":
@@ -470,6 +499,9 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       move()
       if CommandLine.arguments.contains("--self-test") {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+          self.web.evaluateJavaScript("Number(getComputedStyle(canvas).opacity)") { value, _ in
+            print("opacity", self.opacity, value as? Double == Double(self.opacity) / 100)
+          }
           let laser = self.pointerMode != .system
           let active = self.hidden != self.keepPointer && self.dot.isVisible == laser
           let cursor = self.visible?() == self.keepPointer
