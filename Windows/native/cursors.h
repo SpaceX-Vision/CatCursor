@@ -106,14 +106,30 @@ inline void shapeSdf(Shape shape, double x, double y, double& body, double& core
         break;
     }
     case HAND: {
-        cap(-0.6, 2.5, -0.6, -10.2, 2.0, 0.65);
-        cap(2.0, 2.5, 2.0, -6.2, 2.0, 0.65);
-        cap(4.6, 2.5, 4.6, -4.6, 1.9, 0.6);
-        cap(7.0, 2.6, 7.2, -2.4, 1.7, 0.55);
-        double qx = std::fabs(x - 3.2) - 6.3 + 2.9, qy = std::fabs(y - 5.4) - 4.2 + 2.9;
-        double palm = std::hypot(std::max(qx, 0.0), std::max(qy, 0.0)) + std::min(std::max(qx, qy), 0.0) - 2.9;
-        B(palm);
-        cap(-2.0, 5.6, -6.2, 1.6, 2.0, 0.65);
+        // Simple side-view mouse (link select): oval body, two round ears, pointed snout, thin curled tail.
+        double d = sdSegment(x, y, -5.0, 2.6, 2.4, 1.8);
+        B(d - 4.2);
+        d = sdSegment(x, y, 6.6, 1.4, 6.6, 1.4);
+        B(d - 3.5);
+        d = sdSegment(x, y, 8.2, 2.0, 11.0, 2.6);
+        B(d - 1.7);
+        d = sdSegment(x, y, 5.8, -3.4, 5.8, -3.4);
+        B(d - 2.6);
+        d = sdSegment(x, y, 1.6, -4.0, 1.6, -4.0);
+        B(d - 2.5);
+        // inner ears
+        C(std::fabs(std::hypot(x - 5.8, y + 3.4) - 1.15) - 0.35);
+        C(std::fabs(std::hypot(x - 1.6, y + 4.0) - 1.05) - 0.32);
+        // tail
+        d = sdSegment(x, y, -8.4, 4.0, -11.4, 2.6);
+        B(d - 0.95); C(d - 0.42);
+        d = sdSegment(x, y, -11.4, 2.6, -12.4, -0.4);
+        B(d - 0.95); C(d - 0.42);
+        d = sdSegment(x, y, -12.4, -0.4, -11.2, -3.4);
+        B(d - 0.95); C(d - 0.42);
+        // white-hot spine from back through head to snout
+        C(sdSegment(x, y, -5.6, 2.9, 3.6, 2.0) - 0.5);
+        C(sdSegment(x, y, 3.6, 2.0, 10.8, 2.7) - 0.45);
         break;
     }
     default: break;
