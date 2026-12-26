@@ -287,6 +287,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     m.addItem(.separator())
     item("黑猫", #selector(color(_:)), 0, coat == "black")
     item("橘猫", #selector(color(_:)), 1, coat == "orange")
+    item("三花猫", #selector(color(_:)), 2, coat == "calico")
     m.addItem(.separator())
     for (n, title) in [(55, "小"), (78, "中"), (116, "大")] {
       item(title, #selector(size(_:)), n, scale == Double(n) / 100)
@@ -297,7 +298,9 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
   }
   @objc func quit() { NSApp.terminate(nil) }
   @objc func color(_ item: NSMenuItem) {
-    defaults.set(item.tag == 0 ? "black" : "orange", forKey: "coat")
+    let coats = ["black", "orange", "calico"]
+    guard coats.indices.contains(item.tag) else { return }
+    defaults.set(coats[item.tag], forKey: "coat")
     previous = nil
     menu()
   }

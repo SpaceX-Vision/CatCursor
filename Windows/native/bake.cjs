@@ -4,6 +4,7 @@ const {createCanvas} = require('@napi-rs/canvas');
 const fs = require('node:fs');
 const path = require('node:path');
 require('../../Resources/cat.js');
+require('../../Resources/calico.js');
 const yarn = Function(fs.readFileSync('../../Resources/yarn.js','utf8')+';return createYarn()')();
 const out = process.argv[2];
 fs.mkdirSync(out,{recursive:true});
@@ -39,8 +40,9 @@ function clip(name,dirs,count,draw) {
     header.push('constexpr Clip '+name+'{'+[frames.length,dirs,count].join(',')+'};');
     for(let d=0;d<dirs;d++)for(let f=0;f<count;f++)draw(tau*d/dirs,f,count);
 }
-for(const coat of ['black','orange']) {
+for(const coat of ['black','orange','calico']) {
     if(coat==='orange')header.push('constexpr int coatOffset = '+frames.length+';');
+    if(coat==='calico')header.push('constexpr int calicoOffset = '+frames.length+';');
     for(const [key,dirs,count] of [
         ['walk',16,24],['run',16,20],['idle',16,6],['stretch',16,8],
         ['pawLeft',8,15],['pawRight',8,15],['pawBoth',8,18],

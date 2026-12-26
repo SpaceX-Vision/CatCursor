@@ -130,7 +130,7 @@ internal sealed class CatWindow : Window
         {
             var saved = File.ReadAllLines(settings);
             if (saved.Length == 2 && int.TryParse(saved[1], out int s) && s is 55 or 78 or 116)
-                (coat, size) = (saved[0] == "orange" ? "orange" : "black", s);
+                (coat, size) = (saved[0] is "orange" or "calico" ? saved[0] : "black", s);
         }
         tray.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
         tray.Text = "猫猫光标";
@@ -159,7 +159,7 @@ internal sealed class CatWindow : Window
                 else input(...e.data);
             });
             </script>
-            """ + Script("cat") + Script("yarn") + Script("desktop"));
+            """ + Script("cat") + Script("calico") + Script("yarn") + Script("desktop"));
     }
 
     void Status(string message)
@@ -216,6 +216,7 @@ internal sealed class CatWindow : Window
         }
         Choice("黑猫", "black", size, coat == "black");
         Choice("橘猫", "orange", size, coat == "orange");
+        Choice("三花猫", "calico", size, coat == "calico");
         menu.Items.Add(new Forms.ToolStripSeparator());
         foreach (var (text, s) in new[] { ("小",55), ("中",78), ("大",116) })
             Choice(text, coat, s, size == s);
