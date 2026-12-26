@@ -33,6 +33,12 @@ struct Skeleton {
   var effects: Joint { points[47] }
   var shadow: Joint { points[48] }
 
+  var root: Joint { points[49] }
+  var upright: Double { points[50].x }
+  var roll: Double { points[50].y }
+  var gaze: Joint { points[51] }
+  static let shapeOffset = 59
+
   func blended(with other: Skeleton, weight: Double) -> Skeleton {
     var result = self
     for i in points.indices { result.points[i] += (other.points[i] - points[i]) * weight }
@@ -43,7 +49,15 @@ struct Skeleton {
 struct Rig: Decodable {
   let scale: Double
   let skull: Joint
-  let body: [Point]
+  struct Section: Decodable {
+    let part, start, end, rim: Int
+    var indices: ClosedRange<Int> { start...end }
+  }
+  let sections: [Section]
+  let cheeks: [Joint]?
+  let earMelt: Double
+  let eye: Joint
+  let headScale: Double
   let tail: Point
   private let clips: [String: Clip]
 
@@ -56,9 +70,16 @@ struct Rig: Decodable {
   static func load(_ name: String, from directory: URL) throws -> Rig {
     let file = directory.appendingPathComponent(name + ".json")
     let rig = try JSONDecoder().decode(Rig.self, from: Data(contentsOf: file))
-    guard rig.body.count == 3, rig.scale > 0, Motion.allCases.allSatisfy({ motion in
+    let hasMuzzle = ["dog", "dachshund", "pug"].contains(name)
+    guard let last = rig.sections.last, last.end >= (hasMuzzle ? 59 : 46), last.end < 150,
+          rig.sections.filter({ $0.part == 0 && $0.start > 46 }).count <= 2,
+          Set(rig.sections.map(\.part)) == Set(0...8),
+          rig.sections.filter({ $0.rim == 3 }).map(\.part) == [7,8],
+          rig.sections.filter({ (1...4).contains($0.part) }).count == 4,
+          rig.sections.allSatisfy({ $0.start >= 0 && $0.start <= $0.end && $0.end <= last.end }),
+          rig.scale > 0, Motion.allCases.allSatisfy({ motion in
       guard let clip = rig.clips[motion.rawValue] else { return false }
-      return clip.duration > 0 && clip.frames.count > 1 && clip.frames.allSatisfy { $0.count == 49 }
+      return clip.duration > 0 && clip.frames.count > 1 && clip.frames.allSatisfy { $0.count == Skeleton.shapeOffset + 3 * (last.end + 1) }
     }) else { throw CocoaError(.fileReadCorruptFile) }
     return rig
   }
@@ -210,8 +231,13 @@ struct Animator {
       hindStep += dt * min(3.5, speed / 40) * rig.duration(.walk)
       let walk = rig.pose(.walk, at: hindStep)
       let amount = min(1, speed / 90)
-      for i in pose.leg(2).startIndex..<pose.leg(3).endIndex {
-        pose.points[i] += (walk.points[i] - pose.points[i]) * amount
+      func blend(_ range: Range<Int>) {
+        for i in range { pose.points[i] += (walk.points[i] - pose.points[i]) * amount }
+      }
+      blend(pose.leg(2).startIndex..<pose.leg(3).endIndex)
+      for section in rig.sections where section.part == 3 || section.part == 4 {
+        let start = Skeleton.shapeOffset + 3 * section.start
+        blend(start..<(start + 3 * section.indices.count))
       }
     }
     if let old = transition {

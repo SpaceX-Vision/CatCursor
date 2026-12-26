@@ -92,9 +92,9 @@ Windows 版使用 Win32 和 Windows 图像处理组件（WIC），按需解码�
 
 以下说明适用于 macOS 版。
 
-macOS 版使用 Swift、AppKit 和 Core Graphics。Swift 根据指针位置计算移动方向和动作，插值三维骨架关键帧，再把关节投影到屏幕。宠物和毛线球各用一个小型透明窗口实时绘制。窗口允许鼠标事件穿透，文件拖动、文字选择仍由下方应用处理。应用离线运行，不记录鼠标轨迹到磁盘，不上传数据，不修改系统文件。
+macOS 版使用 Swift、AppKit 和 Core Graphics。Swift 根据指针位置计算移动方向和动作，插值三维骨架和各部位的椭球参数，再通过投影、距离场融合和等值线提取绘制轮廓。宠物和毛线球各用一个小型透明窗口实时绘制。窗口允许鼠标事件穿透，文件拖动、文字选择仍由下方应用处理。应用离线运行，不记录鼠标轨迹到磁盘，不上传数据，不修改系统文件。
 
-macOS 版的构建和运行都无需 WebKit、JavaScriptCore 或 Node.js。七种宠物共用六套骨架，黑猫和橘猫共用猫的动作。与旧版相比，轮廓、花纹和动作衔接会有差异。
+macOS 版的构建和运行都无需 WebKit、JavaScriptCore 或 Node.js。七种宠物共用六套骨架，黑猫和橘猫共用猫的动作。关键帧之间的插值、局部花纹和特效与旧版可能有差异。
 
 指针更新目标最高 120 Hz，实际动画帧率随屏幕和系统负载变化。静止和睡眠时降低重绘频率。后台隐藏指针使用非公开系统接口，系统升级后可能回退到系统箭头。部分全屏应用可能短暂显示原指针。
 
@@ -131,9 +131,13 @@ open "dist/猫猫光标.app"
 "dist/猫猫光标.app/Contents/MacOS/CatCursor" --benchmark-drag
 ```
 
+#### 与原版对照测试
+
+安装 Node.js 后可选运行 `zsh Tests/run.sh --reference`。它通过 `Resources/cat.js` 获取原版二次曲线路径，对照 Swift 输出的控制点和闭合轮廓。测试覆盖七种宠物、十四种动作的全部导出关键帧，每段动作的朝向旋转一周，另测三个固定角度与相位组合。两组路径都交由 Core Graphics 绘制，逐像素对比三档尺寸在 2× 下的本体与描边覆盖率。它不检查所有过渡帧、毛色、表情或特效。常规构建、运行和 `zsh Tests/run.sh` 都不调用 Node.js。
+
 #### 动作数据来源
 
-`Assets/Poses/` 保存从仓库已有的 `Resources/cat.js` 导出的关节坐标，原版 [Cat Cursor](https://cat-cursor-xi.vercel.app/) 由 [Bitan Paul](https://x.com/bitan_builds) 创作。只有在更新原始动作数据时才需要用 Node.js 运行 `node Tools/export-poses.cjs`。仓库中的 JavaScript 还用于 Windows 资源制作和旧版 Windows 项目。原作者对动画资源的再分发许可尚待确认。
+`Assets/Poses/` 保存从仓库已有的 `Resources/cat.js` 导出的关节坐标、部位形状和花纹参数，原版 [Cat Cursor](https://cat-cursor-xi.vercel.app/) 由 [Bitan Paul](https://x.com/bitan_builds) 创作。只有在更新原始动作数据时才需要用 Node.js 运行 `node Tools/export-poses.cjs`。仓库中的 JavaScript 还用于 Windows 资源制作和旧版 Windows 项目。原作者对动画资源的再分发许可尚待确认。
 
 ## 更新日志
 

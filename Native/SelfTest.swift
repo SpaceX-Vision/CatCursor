@@ -22,6 +22,8 @@ extension App {
     check("resume", panel.isVisible && dot.isVisible == laser)
     let p = NSPoint(x: 400, y: 480)
     let q = NSPoint(x: 450, y: 480)
+    // Discard the physical button state sampled while resuming the animation.
+    move(testPoint: p, testLeft: false)
     move(.pawLeft, testPoint: p, testLeft: true)
     check("click", animator?.motion == .pawLeft && dot.isVisible == laser)
     if laser, let event = NSEvent.mouseEvent(
