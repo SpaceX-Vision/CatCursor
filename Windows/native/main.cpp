@@ -14,6 +14,29 @@ double now(){
     static auto start=steady_clock::now();
     return duration<double>(steady_clock::now()-start).count();
 }
+// UIPI: raw input (even RIDEV_INPUTSINK) only reaches a process whose
+// integrity level is at least the foreground window's. A medium-integrity
+// CatCursor therefore receives nothing while an elevated window is in front,
+// so wheel rolls, paw clicks and dragging silently stop working there.
+// See App::hintElevatedWindow and App::relaunchElevated.
+static bool isElevated(){
+    HANDLE token=nullptr;
+    if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token))return false;
+    TOKEN_ELEVATION e{};DWORD n=sizeof(e);
+    bool on=GetTokenInformation(token,TokenElevation,&e,n,&n)&&e.TokenIsElevated;
+    CloseHandle(token);return on;
+}
+static DWORD integrityLevel(HANDLE process){
+    HANDLE token=nullptr;
+    if(!OpenProcessToken(process,TOKEN_QUERY,&token))return 0;
+    alignas(TOKEN_MANDATORY_LABEL) BYTE buf[sizeof(TOKEN_MANDATORY_LABEL)+SECURITY_MAX_SID_SIZE]{};
+    DWORD n=sizeof(buf),level=0;
+    if(GetTokenInformation(token,TokenIntegrityLevel,buf,n,&n)){
+        auto label=reinterpret_cast<TOKEN_MANDATORY_LABEL*>(buf);
+        level=*GetSidSubAuthority(label->Label.Sid,*GetSidSubAuthorityCount(label->Label.Sid)-1);
+    }
+    CloseHandle(token);return level;
+}
 struct Pet {
     Atlas atlas;
     Layer cat,yarn;
@@ -133,6 +156,9 @@ struct App {
     HANDLE timer=nullptr;
     UINT taskbar=RegisterWindowMessage(L"TaskbarCreated");
     bool paused=false,held=false,dirty=true,quit=false,benchmark=false,failed=false;
+    bool elevated=false,hinted=false;
+    double hintTime=-10;
+    DWORD selfIL=0;
     POINT down{};
     double fps=0;
     std::wstring prefs;
@@ -169,6 +195,8 @@ struct App {
         AppendMenu(m,MF_SEPARATOR,0,nullptr);
         add(55,L"小",pet.size==55);add(78,L"中",pet.size==78);add(116,L"大",pet.size==116);
         AppendMenu(m,MF_SEPARATOR,0,nullptr);
+        if(!elevated)add(6,L"以管理员身份重启（可响应管理员窗口）");
+        AppendMenu(m,MF_SEPARATOR,0,nullptr);
         add(3,paused?L"恢复猫猫光标":L"暂停并恢复系统指针");add(4,L"退出");
         POINT p{};GetCursorPos(&p);SetForegroundWindow(control);
         int id=TrackPopupMenu(m,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,control,nullptr);
@@ -177,8 +205,47 @@ struct App {
         if(id==4)quit=true;
         if(id==1||id==2)pet.orange=id==2;
         if(id==55||id==78||id==116)pet.size=id;
+        if(id==6)relaunchElevated();
         if(id)settings(true);
         dirty=true;
+    }
+    // Relaunch this exe elevated (UAC): only an administrator CatCursor can
+    // read raw input while an elevated window is in the foreground. The new
+    // instance starts with --elevated and waits for our single-instance mutex.
+    void relaunchElevated(){
+        wchar_t exe[MAX_PATH]{};
+        GetModuleFileNameW(nullptr,exe,MAX_PATH);
+        SHELLEXECUTEINFOW si{};
+        si.cbSize=sizeof(si);
+        si.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_FLAG_NO_UI;
+        si.lpVerb=L"runas";
+        si.lpFile=exe;
+        si.lpParameters=L"--elevated";
+        si.nShow=SW_SHOWNORMAL;
+        if(ShellExecuteExW(&si)){
+            if(si.hProcess)CloseHandle(si.hProcess);
+            quit=true;
+        }
+    }
+    // Once per run: if the foreground window belongs to a higher-integrity
+    // process, explain why wheel/click animations stopped and offer the fix.
+    void hintElevatedWindow(double t){
+        if(elevated||hinted||t-hintTime<.6)return;
+        hintTime=t;
+        HWND fg=GetForegroundWindow();
+        DWORD pid=0;
+        if(fg)GetWindowThreadProcessId(fg,&pid);
+        HANDLE p=pid?OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid):nullptr;
+        if(!p)return;
+        DWORD level=integrityLevel(p);
+        CloseHandle(p);
+        if(level<=selfIL)return;
+        hinted=true;
+        NOTIFYICONDATA n{};
+        n.cbSize=sizeof(n);n.hWnd=control;n.uID=1;n.uFlags=NIF_INFO;n.dwInfoFlags=NIIF_INFO;
+        wcscpy_s(n.szInfoTitle,L"猫猫光标");
+        wcscpy_s(n.szInfo,L"当前窗口以管理员身份运行，猫猫收不到滚轮和点击。可右键托盘图标选择“以管理员身份重启”。");
+        Shell_NotifyIcon(NIM_MODIFY,&n);
     }
     void input(HRAWINPUT h){
         if(paused||benchmark)return;
@@ -239,6 +306,8 @@ struct App {
         prefs=std::wstring(folder)+L"\\CatCursor";
         CreateDirectory(prefs.c_str(),nullptr);prefs+=L"\\preferences.txt";
         settings(false);
+        elevated=isElevated();
+        selfIL=integrityLevel(GetCurrentProcess());
         if(benchmark)return;
         laser.init();
         RAWINPUTDEVICE mouse{1,2,RIDEV_INPUTSINK,control};
@@ -293,11 +362,12 @@ struct App {
                     double dt=std::clamp(t-last,.001,.1);
                     double period=pet.render(p,t,dt);
                     if(!benchmark)laser.set(pet.drag?2:1);
+                    if(!benchmark)hintElevatedWindow(t);
                     if(total)shortest=std::min(shortest,t-last);
                     ++total;++frames;last=t;deadline=t+std::max(interval,period);
                     if(!benchmark&&t-report>=2){
                         fps=frames/(t-report);frames=0;report=t;
-                        swprintf_s(tray.szTip,L"猫猫光标 · %.1f FPS",fps);
+                        swprintf_s(tray.szTip,elevated?L"猫猫光标（管理员） · %.1f FPS":L"猫猫光标 · %.1f FPS",fps);
                         Shell_NotifyIcon(NIM_MODIFY,&tray);
                     }
                 }
@@ -320,8 +390,20 @@ struct App {
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     if(!wcsncmp(args,L"--guard ",8))return guardMain(args);
     if(!wcscmp(args,L"--restore"))return restoreScheme()?0:1;
-    HANDLE single=CreateMutex(nullptr,FALSE,L"Local\\CatCursor.Windows");
-    if(!single||GetLastError()==ERROR_ALREADY_EXISTS)return 2;
+    // --elevated: started from the tray menu's "restart as administrator"; the
+    // previous instance is still exiting, so give its mutex time to vanish.
+    int tries=wcsstr(args,L"--elevated")?150:1;
+    HANDLE single=nullptr;
+    bool taken=false;
+    for(int i=0;i<tries;i++){
+        single=CreateMutex(nullptr,FALSE,L"Local\\CatCursor.Windows");
+        if(!single)return 2;
+        taken=GetLastError()==ERROR_ALREADY_EXISTS;
+        if(!taken)break;
+        CloseHandle(single);single=nullptr;
+        Sleep(40);
+    }
+    if(taken||!single)return 2;
     if(FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)))return 1;
     int code=0;
     try{
