@@ -8,7 +8,8 @@
 #include "graphics.h"
 #include "laser.h"
 
-constexpr double pi=3.141592653589793, tau=2*pi, interval=1./60;
+constexpr double pi=3.141592653589793, tau=2*pi;
+constexpr double sleepAfter=4.4, sleepCycle=3.6;
 double now(){
     using namespace std::chrono;
     static auto start=steady_clock::now();
@@ -57,7 +58,7 @@ struct Pet {
         }
         double dx=p.x-last.x,dy=p.y-last.y;
         if(dx||dy){
-            if(t-lastMove>4.4)wake=t;
+            if(t-lastMove>sleepAfter)wake=t;
             lastMove=t;
             if(!drag && std::abs(dx)>6*dpi){
                 int sign=dx>0?1:-1;
@@ -94,8 +95,12 @@ struct Pet {
             clip=action;progress=(t-actionTime)/duration;
         }else if(t-wake<.32 && speed<45){
             clip=black_wake;progress=(t-wake)/.32;
-        }else if(quiet>=4.4){
-            clip=black_sleep;progress=std::fmod((quiet-4.4)/3.6,1.);hz=10;
+        }else if(quiet>=sleepAfter){
+            // Finish one breathing cycle, then hold the first sleeping pose.
+            clip=black_sleep;
+            bool settled=quiet>=sleepAfter+sleepCycle;
+            progress=settled?0.:(quiet-sleepAfter)/sleepCycle;
+            hz=settled?0:10;
         }else if(quiet>=2.3){
             clip=black_lieDown;progress=(quiet-2.3)/2.1;hz=20;
         }else if(quiet>=1.1){
@@ -121,7 +126,7 @@ struct Pet {
             yarn.show(atlas,frame(ball,0,spin),s/2,ballX,ballY,alpha);
             hz=60;
         }else yarn.hide();
-        return 1/hz;
+        return hz?1/hz:0;
     }
 };
 
@@ -133,29 +138,42 @@ struct App {
     HANDLE timer=nullptr;
     UINT taskbar=RegisterWindowMessage(L"TaskbarCreated");
     bool paused=false,held=false,dirty=true,quit=false,benchmark=false,failed=false;
+    bool economy=false,idleTest=false,sleeping=false;
     POINT down{};
     double fps=0;
     std::wstring prefs;
     void settings(bool save){
         if(save){
             std::ofstream file(prefs.c_str());
-            file<<(pet.orange?"orange":"black")<<"\n"<<pet.size<<"\n";
+            file<<(pet.orange?"orange":"black")<<"\n"<<pet.size<<"\n"
+                <<(economy?"fps=30":"fps=60")<<"\n";
         }else{
             std::ifstream file(prefs.c_str());
             std::string coat;int s;
             if(file>>coat>>s){
                 pet.orange=coat=="orange";
                 if(s==55||s==78||s==116)pet.size=s;
+                std::string option;
+                file>>option;
+                economy=option=="fps=30";
             }
         }
     }
+    void listen(bool enabled){
+        DWORD flags=enabled?RIDEV_INPUTSINK:RIDEV_REMOVE;
+        RAWINPUTDEVICE mouse{1,2,flags,enabled?control:nullptr};
+        check(RegisterRawInputDevices(&mouse,1,sizeof(mouse))!=FALSE);
+    }
     void pause(){
-        paused=!paused;held=pet.drag=false;
+        paused=!paused;
+        listen(!paused);
+        held=pet.drag=false;
         if(paused){
             wcscpy_s(tray.szTip,L"猫猫光标 · 已暂停");
             Shell_NotifyIcon(NIM_MODIFY,&tray);
             laser.set(0);pet.cat.hide();pet.yarn.hide();
             CancelWaitableTimer(timer);
+            pet.atlas.clear();
         }else{
             pet.screen=nullptr;dirty=true;
         }
@@ -169,6 +187,8 @@ struct App {
         AppendMenu(m,MF_SEPARATOR,0,nullptr);
         add(55,L"小",pet.size==55);add(78,L"中",pet.size==78);add(116,L"大",pet.size==116);
         AppendMenu(m,MF_SEPARATOR,0,nullptr);
+        add(5,L"低占用模式（30 帧）",economy);
+        AppendMenu(m,MF_SEPARATOR,0,nullptr);
         add(3,paused?L"恢复猫猫光标":L"暂停并恢复系统指针");add(4,L"退出");
         POINT p{};GetCursorPos(&p);SetForegroundWindow(control);
         int id=TrackPopupMenu(m,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,control,nullptr);
@@ -177,8 +197,13 @@ struct App {
         if(id==4)quit=true;
         if(id==1||id==2)pet.orange=id==2;
         if(id==55||id==78||id==116)pet.size=id;
-        if(id)settings(true);
+        if(id==5)economy=!economy;
+        if(id && id!=3 && id!=4)settings(true);
         dirty=true;
+    }
+    bool moved() const {
+        POINT p{};
+        return GetCursorPos(&p) && (p.x!=pet.last.x || p.y!=pet.last.y);
     }
     void input(HRAWINPUT h){
         if(paused||benchmark)return;
@@ -186,7 +211,9 @@ struct App {
         if(GetRawInputData(h,RID_INPUT,&ri,&len,sizeof(RAWINPUTHEADER))==UINT(-1))return;
         auto& m=ri.data.mouse;
         auto f=m.usButtonFlags;
-        if(!f&&!m.lLastX&&!m.lLastY)return;
+        if(!f&&!m.lLastX&&!m.lLastY&&!(m.usFlags&MOUSE_MOVE_ABSOLUTE))return;
+        // Raw motion can continue with a clipped pointer, e.g. in a game.
+        if(!f && sleeping && !moved())return;
         dirty=true;
         if(!f)return;
         double t=now();
@@ -205,9 +232,12 @@ struct App {
         auto self=reinterpret_cast<App*>(GetWindowLongPtr(w,GWLP_USERDATA));
         if(self)try{
             if(msg==WM_INPUT)self->input(reinterpret_cast<HRAWINPUT>(lp));
-            if(msg==WM_DISPLAYCHANGE || (msg==WM_DPICHANGED && w==self->control))
+            if(msg==WM_DISPLAYCHANGE || (msg==WM_DPICHANGED && w==self->control) ||
+               (msg==WM_POWERBROADCAST && wp==PBT_APMRESUMEAUTOMATIC)){
                 self->pet.screen=nullptr;
-            if(msg==WM_APP+1){
+                self->dirty=true;
+            }
+            if(msg==WM_APP+1 && !self->benchmark){
                 if(lp==WM_RBUTTONUP)self->menu();
                 if(lp==WM_LBUTTONDBLCLK)self->pause();
             }
@@ -234,15 +264,16 @@ struct App {
         timer=CreateWaitableTimerEx(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
         if(!timer)timer=CreateWaitableTimer(nullptr,FALSE,nullptr);
         check(timer!=nullptr);
+        // Include the real recovery process in measurements. Its event stays
+        // unset for the whole benchmark, so neither process changes the cursor.
+        laser.init();
+        if(benchmark)return;
         wchar_t folder[MAX_PATH]{};
         GetEnvironmentVariable(L"LOCALAPPDATA",folder,MAX_PATH);
         prefs=std::wstring(folder)+L"\\CatCursor";
         CreateDirectory(prefs.c_str(),nullptr);prefs+=L"\\preferences.txt";
         settings(false);
-        if(benchmark)return;
-        laser.init();
-        RAWINPUTDEVICE mouse{1,2,RIDEV_INPUTSINK,control};
-        check(RegisterRawInputDevices(&mouse,1,sizeof(mouse))!=FALSE);
+        listen(true);
         tray.cbSize=sizeof(tray);tray.hWnd=control;tray.uID=1;
         tray.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP;tray.uCallbackMessage=WM_APP+1;
         tray.hIcon=LoadIcon(instance,MAKEINTRESOURCE(101));
@@ -258,8 +289,9 @@ struct App {
     void run(){
         double last=-1,deadline=0,armed=-1,report=0,shortest=1;
         int frames=0,total=0;
+        double nextProbe=0;
+        int sleepFrames=0;
         HANDLE waits[]{timer,laser.guard};
-        int count=benchmark?1:2;
         double start=now();
         while(!quit){
             MSG msg;
@@ -269,21 +301,44 @@ struct App {
             if(quit)break;
             double t=now();
             if(!paused){
-                if(dirty){deadline=std::min(deadline,last+interval);dirty=false;}
-                if(t>=deadline && t-last>=interval){
+                const double interval=economy?1./30:1./60;
+                // WM_INPUT normally wakes us immediately. Also detect remote
+                // or programmatic cursor moves without scheduling new frames.
+                if(sleeping && t>=nextProbe){
+                    nextProbe=t+1;
+                    bool changed=idleTest ? t-start>=18 : moved();
+                    if(changed)dirty=true;
+                }
+                if(dirty){
+                    if(sleeping){report=t;frames=0;}
+                    sleeping=false;
+                    deadline=last+interval;
+                    dirty=false;
+                }
+                if(!sleeping && t>=deadline && t-last>=interval){
                     POINT p=pet.last;GetCursorPos(&p);
                     if(benchmark){
                         double u=t-start;
-                        if(u>=10){
+                        if(u>=(idleTest?20:10)){
                             std::ofstream out("benchmark.txt");
                             out<<"seconds "<<u<<" frames "<<total<<" fps "<<total/u<<" minimum_interval_ms "<<shortest*1000<<"\n";
+                            if(idleTest){
+                                out<<"sleep_frames "<<sleepFrames<<"\n";
+                                check(sleepFrames==0 && pet.last.x==760);
+                            }
                             check(shortest>=interval && total>0);break;
                         }
-                        p={LONG(700+350*sin(u*4)),LONG(600+210*sin(u*6))};
-                        pet.drag=u>=3&&u<6;
-                        if(u>=6&&pet.released<0)pet.released=t;
-                        pet.orange=u>=7;
-                        if(u>=8&&pet.actionTime<0)pet.play(black_roll,.64,t);
+                        if(idleTest){
+                            // Hold still until t=18 s, then check the wake path.
+                            p={u>=18?760L:700L,600};
+                            if(u>=9 && u<18)++sleepFrames;
+                        }else{
+                            p={LONG(700+350*sin(u*4)),LONG(600+210*sin(u*6))};
+                            pet.drag=u>=3&&u<6;
+                            if(u>=6&&pet.released<0)pet.released=t;
+                            pet.orange=u>=7;
+                            if(u>=8&&pet.actionTime<0)pet.play(black_roll,.64,t);
+                        }
                     }else{
                         if(held && !(GetAsyncKeyState(VK_LBUTTON)&0x8000)){
                             held=false;pet.drop(t);
@@ -295,23 +350,34 @@ struct App {
                     if(!benchmark)laser.set(pet.drag?2:1);
                     if(total)shortest=std::min(shortest,t-last);
                     ++total;++frames;last=t;deadline=t+std::max(interval,period);
-                    if(!benchmark&&t-report>=2){
+                    if(period==0){
+                        sleeping=true;
+                        nextProbe=t+1;
+                        pet.atlas.clear();
+                        if(armed>=0)CancelWaitableTimer(timer);
+                        armed=-1;
+                        if(!benchmark){
+                            wcscpy_s(tray.szTip,L"猫猫光标 · 熟睡中");
+                            Shell_NotifyIcon(NIM_MODIFY,&tray);
+                        }
+                    }else if(!benchmark&&t-report>=2){
                         fps=frames/(t-report);frames=0;report=t;
                         swprintf_s(tray.szTip,L"猫猫光标 · %.1f FPS",fps);
                         Shell_NotifyIcon(NIM_MODIFY,&tray);
                     }
                 }
                 // Never catch up with a burst after a missed deadline.
-                if(armed!=deadline){
+                if(!sleeping && armed!=deadline){
                     LARGE_INTEGER due;
                     due.QuadPart=-std::max(1LL,(long long)std::ceil((deadline-now())*1e7));
                     check(SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE)!=FALSE);
                     armed=deadline;
                 }
             }else armed=-1;
-            DWORD result=MsgWaitForMultipleObjectsEx(count,waits,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+            DWORD timeout=sleeping&&!paused?DWORD(std::max(1.,std::ceil((nextProbe-now())*1000))):INFINITE;
+            DWORD result=MsgWaitForMultipleObjectsEx(2,waits,timeout,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
             if(result==WAIT_OBJECT_0)armed=-1;
-            check(result!=WAIT_FAILED && (benchmark || result!=WAIT_OBJECT_0+1));
+            check(result!=WAIT_FAILED && result!=WAIT_OBJECT_0+1);
         }
         check(!failed);
     }
@@ -326,7 +392,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     int code=0;
     try{
         App app;
-        app.benchmark=!wcscmp(args,L"--benchmark");
+        app.idleTest=!wcscmp(args,L"--benchmark-idle");
+        app.economy=!wcscmp(args,L"--benchmark-30");
+        app.benchmark=app.idleTest||app.economy||!wcscmp(args,L"--benchmark");
         app.init(instance);app.run();
     }catch(...){
         code=1;

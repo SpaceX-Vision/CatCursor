@@ -17,7 +17,13 @@ struct Bitmap {
     int id=-1, width=0,height=0,x=0,y=0;
     double scale=0;
     HBITMAP image=nullptr;
-    ~Bitmap() {if(image) DeleteObject(image);}
+    size_t bytes() const {return size_t(width)*height*4;}
+    void reset(){
+        if(image) DeleteObject(image);
+        image=nullptr;
+        id=-1;
+    }
+    ~Bitmap() {reset();}
 };
 
 // All frames are embedded compressed. Only a bounded set of scaled, premultiplied
@@ -25,9 +31,16 @@ struct Bitmap {
 class Atlas {
     ComPtr<IWICImagingFactory> factory;
     const BYTE* bytes=nullptr;
-    std::array<Bitmap,40> cache; // Fits the 36-frame sleep loop.
-    unsigned next=0;
+    // Bound both GDI handles and decoded pixels on high-DPI displays.
+    static constexpr size_t budget=4*1024*1024;
+    std::array<Bitmap,40> cache;
+    size_t head=0,count=0,used=0;
 public:
+    // UpdateLayeredWindow keeps its own copy. A stationary layer needs no DIBs.
+    void clear(){
+        for(auto& b:cache)b.reset();
+        head=count=used=0;
+    }
     void init(){
         hr(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)));
         auto res=FindResource(nullptr,MAKEINTRESOURCE(102),RT_RCDATA);
@@ -37,8 +50,18 @@ public:
     }
     Bitmap& get(int id,double scale){
         for(auto& b:cache) if(b.id==id && b.scale==scale) return b;
-        auto& b=cache[next++%cache.size()];
         const Frame& f=reinterpret_cast<const Frame*>(bytes)[id];
+        int width=std::max(1,int(std::round(f.w*scale)));
+        int height=std::max(1,int(std::round(f.h*scale)));
+        size_t needed=size_t(width)*height*4;
+        while(count && (count==cache.size() || used+needed>budget)){
+            auto& old=cache[head];
+            used-=old.bytes();
+            old.reset();
+            head=(head+1)%cache.size();
+            --count;
+        }
+        auto& b=cache[(head+count)%cache.size()];
         ComPtr<IWICStream> stream;
         hr(factory->CreateStream(&stream));
         hr(stream->InitializeFromMemory(const_cast<BYTE*>(bytes+f.offset),f.length));
@@ -49,8 +72,8 @@ public:
         ComPtr<IWICFormatConverter> rgba;
         hr(factory->CreateFormatConverter(&rgba));
         hr(rgba->Initialize(png.Get(),GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom));
-        b.width=std::max(1,int(std::round(f.w*scale)));
-        b.height=std::max(1,int(std::round(f.h*scale)));
+        b.width=width;
+        b.height=height;
         b.x=int(std::round(f.x*scale)); b.y=int(std::round(f.y*scale));
         ComPtr<IWICBitmapScaler> scaled;
         hr(factory->CreateBitmapScaler(&scaled));
@@ -58,11 +81,12 @@ public:
         BITMAPINFO info{};
         info.bmiHeader={sizeof(BITMAPINFOHEADER),b.width,-b.height,1,32,BI_RGB};
         void* pixels=nullptr;
-        if(b.image) DeleteObject(b.image);
         b.image=CreateDIBSection(nullptr,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
         check(b.image!=nullptr);
         hr(scaled->CopyPixels(nullptr,4*b.width,4*b.width*b.height,static_cast<BYTE*>(pixels)));
         b.id=id;b.scale=scale;
+        used+=b.bytes();
+        ++count;
         return b;
     }
 };
