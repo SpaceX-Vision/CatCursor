@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <vector>
+#include "clearance.h"
 using Microsoft::WRL::ComPtr;
 struct Clip {int first, dirs, count;};
 #include "clips.h"
@@ -17,6 +19,8 @@ struct Bitmap {
     int id=-1, width=0,height=0,x=0,y=0;
     double scale=0;
     HBITMAP image=nullptr;
+    std::vector<ClearPoint> edge;  // silhouette outline relative to anchor
+    float top=0;                   // silhouette top edge relative to anchor
     ~Bitmap() {if(image) DeleteObject(image);}
 };
 
@@ -62,6 +66,17 @@ public:
         b.image=CreateDIBSection(nullptr,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
         check(b.image!=nullptr);
         hr(scaled->CopyPixels(nullptr,4*b.width,4*b.width*b.height,static_cast<BYTE*>(pixels)));
+        // Silhouette outline (alpha>=16) for pointer-circle / top-strip clearance.
+        b.edge.clear(); b.top=1e9f;
+        auto* px=static_cast<const unsigned char*>(pixels);
+        auto opaque=[&](int x,int y){return px[(size_t(y)*b.width+x)*4+3]>=16;};
+        for(int y=0;y<b.height;y++)for(int x=0;x<b.width;x++){
+            if(!opaque(x,y))continue;
+            if(float(b.y+y)<b.top) b.top=float(b.y+y);
+            if(x==0||y==0||x==b.width-1||y==b.height-1||!opaque(x-1,y)||!opaque(x+1,y)||
+               !opaque(x,y-1)||!opaque(x,y+1))
+                b.edge.push_back({float(b.x+x)+.5f,float(b.y+y)+.5f});
+        }
         b.id=id;b.scale=scale;
         return b;
     }
