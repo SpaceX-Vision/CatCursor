@@ -11,3 +11,4 @@ dist/
 *.provisionprofile
 Windows/bin/
 Windows/obj/
+Windows/native/node_modules/
