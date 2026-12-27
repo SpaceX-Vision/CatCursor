@@ -39,6 +39,34 @@ function gallop(t, angle) {
 }
 
 function poseAt(key, t, angle) {
+    // Match the exact source and destination poses. Releasing a push
+    // starts on either supporting hind foot; the forepaws come down in turn.
+    if (key === 'unpushL' || key === 'unpushR') {
+        const start=poseAt('stretch',key==='unpushL'?0:.5,angle);
+        const end=resting('idle',0,angle);
+        const p=CatPose.lerp(start,end,ease(t));
+        for (const side of ['L','R']) {
+            const k='legF'+side;
+            const first=(side==='L') === (key==='unpushL');
+            const f=ease((t-(first?0:.10))/.86);
+            p[k].y=start[k].y*(1-f) + 3*Math.sin(Math.PI*f);
+            p[k].z=start[k].z+(end[k].z-start[k].z)*f;
+        }
+        p.chest.y-=1.5*Math.sin(t*Math.PI);
+        return p;
+    }
+    if (key === 'unroll') {
+        // At the end of a complete roll the rig is still curled up.
+        const curled=clips.roll.pose(0,angle), standing=resting('idle',0,angle);
+        const p=CatPose.lerp(curled,standing,ease(t));
+        const feet=CatPose.lerp(curled,standing,ease(t/.74));
+        for(const name of ['legBL','legBR','legFL','legFR'])p[name]=feet[name];
+        p.head=CatPose.lerp(curled,standing,ease((t-.08)/.92)).head;
+        p.eyes.open=1-.65*Math.sin(Math.PI*t)**4;
+        return p;
+    }
+    if (key === 'softStep')
+        return CatPose.lerp(resting('idle',0,angle),clips.walk.pose(t,angle),.19);
     if (key === 'step')
         return CatPose.lerp(resting('idle',0,angle),clips.walk.pose(t,angle),0.48);
     if (key === 'run') return gallop(t,angle);
@@ -64,6 +92,7 @@ function poseAt(key, t, angle) {
     // meet the same sitting pose on both sides of the stationary interval.
     if (key === 'sitDown') {
         const pose = clips.lieDown.pose(0.28 * t, angle);
+        if (t<.18) return CatPose.lerp(resting('idle',.125,angle),pose,ease(t/.18));
         return CatPose.lerp(pose, resting('sit', 0, angle), ease((t - 0.64) / 0.36));
     }
     if (key === 'lieDown') {

@@ -96,7 +96,9 @@ struct Pet {
     bool orange=false,drag=false;
     POINT last{};
     Clip action{};
-    double duration=0;
+    double duration=0,plantTime=0,lastWheel=-10;
+    bool parked=false;
+    double restYaw=-pi/4;
 
     // Keep the last accepted pointer as a fixed anchor while the cat rests.
     // Motion is integrated in desktop pixels, separately from the pose clock.
@@ -194,21 +196,61 @@ struct Pet {
     Clip strideClip()const{
         static constexpr Clip stages[]={black_idle,black_step,black_walk,
             black_jog1,black_jog2,black_jog3,black_jog4,black_run};
+        if(gaitIndex<=1 && gait<.87)return black_softStep;
         return stages[gaitIndex];
     }
 
     void play(Clip clip,double seconds,double t){
-        action=clip;duration=seconds;actionTime=t;lastMove=t;wake=-10;riseDuration=0;
+        if(drag)return;
+        // A click at rest should not re-aim the whole body at the pointer.
+        if(positioned && t-std::max(lastMove,movedAt)>.30)parked=true;
+        action=clip;duration=seconds;actionTime=movedAt=t;wake=-10;riseDuration=0;
+    }
+    void scroll(double t){
+        if(drag)return;
+        lastWheel=t;
+        if(duration>0 && action.first==black_roll.first)return;
+        play(black_roll,.64,t);
+    }
+    bool releasing()const{
+        return duration>0 && (action.first==black_unpushL.first || action.first==black_unpushR.first);
+    }
+    void advanceAction(double t){
+        if(duration<=0)return;
+        // Rest starts only after the last recovery frame, including for a
+        // long spin. A continuing scroll can complete another full rotation.
+        movedAt=t;
+        if(t-actionTime<duration)return;
+        if(action.first==black_roll.first){
+            if(t-lastWheel<.085)actionTime=t;
+            else play(black_unroll,.19,t);
+            return;
+        }
+        if(action.dirs==1)angle=-pi/4;
+        duration=0;
+        // Continue the same physical trajectory but ease into the visible
+        // stride from the planted paws at the end of the action.
+        gait=0;gaitIndex=0;
+        if(t-lastMove>.045 && std::hypot(x-last.x,y-last.y)<90*dpi*size/100.
+            && std::hypot(vx,vy)<120*dpi){
+            parked=true;
+            resetMotion();
+        }
     }
     void beginPush(double t){
         if(drag)return;
         resetMotion();riseDuration=0;
-        drag=true;lastMove=t;pushPhase=0;
+        parked=false;drag=true;lastMove=t;pushPhase=0;
         duration=0;wake=-10;turns=direction=0;travel=0;
     }
     void endPush(double t){
         if(!drag)return;
-        drag=false;lastMove=movedAt=t;duration=0;resetMotion();
+        drag=false;movedAt=t;resetMotion();
+        // Finish the current half step, then retract from that exact stance.
+        const double plant=std::ceil(pushPhase*2.)*.5;
+        plantTime=(plant-pushPhase)/5.;
+        play(plant==.5?black_unpushR:black_unpushL,plantTime+.16,t);
+        parked=t-lastMove>.07 && std::hypot(x-last.x,y-last.y)<65*dpi*size/100.;
     }
     static int frame(Clip c,double yaw,double progress){
         int d=(int(std::round(yaw*c.dirs/tau))%c.dirs+c.dirs)%c.dirs;
@@ -229,13 +271,15 @@ struct Pet {
             x=p.x+36*s;y=p.y-10*s;last=p;lastMove=t;
             travel=0;
             turns=direction=0;
-            resetMotion();movedAt=t;riseDuration=0;
+            resetMotion();movedAt=t;riseDuration=0;parked=false;
         }
+        advanceAction(t);
         const double before=t-std::max(movedAt,lastMove);
-        const bool resting=!drag && before>=.30 && t-actionTime>=duration;
+        const bool resting=!drag && (parked || before>=.30) && duration<=0;
         if(resting && std::hypot(p.x-last.x,p.y-last.y)<=8*dpi)p=last;
         double dx=p.x-last.x,dy=p.y-last.y;
         if(dx||dy){
+            parked=false;
             if(resting)startRise(before,t);
             if(t-lastMove>.19 || drag)travel=0;
             lastMove=t;
@@ -247,7 +291,7 @@ struct Pet {
                 if(sign!=direction){
                     turns=t-lastTurn<.19?turns+1:1;
                     direction=sign;lastTurn=t;
-                    if(turns>=6 && t-actionTime>2){
+                    if(turns>=6 && duration<=0 && t-actionTime>2){
                         play(black_spinFall,2.2,t);turns=0;
                     }
                 }
@@ -269,24 +313,30 @@ struct Pet {
         const double ax=p.x-x,ay=p.y-y;
         const bool settled=quiet>=.30 && !drag;
         double desired=angle;
-        if(std::hypot(ax,ay)>6*s)desired=std::atan2(ax,ay/(drag?.55:.42));
-        if(settled)desired=-pi/4;
+        if(!parked && std::hypot(ax,ay)>6*s)desired=std::atan2(ax,ay/(drag?.55:.42));
         const double turn=std::remainder(desired-angle,tau);
-        const double turnLimit=(drag ? 14. : 17.+5.*farChase(std::hypot(ax,ay)/dpi))*dt;
-        angle=std::remainder(angle+std::clamp(turn,-turnLimit,turnLimit),tau);
+        if(settled){
+            // Ease back along the short arc before sitting, with feet anchored.
+            angle=std::remainder(restYaw+std::remainder(-pi/4-restYaw,tau)*ramp(quiet,.30,.67),tau);
+        }else{
+            const double turnLimit=(drag ? 14. : 17.+5.*farChase(std::hypot(ax,ay)/dpi))*dt;
+            angle=std::remainder(angle+std::clamp(turn,-turnLimit,turnLimit),tau);
+            restYaw=angle;
+        }
         // The stand-off point is based on the approach line, independent
         // of the gradual rotation of the drawing.
-        const double face=drag?angle:desired, gap=(drag?48:36)*s;
+        const double reach=drag?1.:(releasing()?1.-ramp(t-actionTime,plantTime,duration):0.);
+        const double face=drag?angle:desired, gap=(36+12*reach)*s;
         const double tx=std::clamp(p.x-gap*std::sin(face),area.left+32*s,area.right-32*s);
         const double ty=std::clamp(p.y-gap*.42*std::cos(face),area.top+80*s,area.bottom-12*s);
         Clip clip=black_idle;
-        double progress=std::fmod(t/4,1.),hz=activeHz;
-        if(!drag && !settled){
+        double progress=std::min(quiet,.69)/4.,hz=activeHz;
+        if(!drag && !settled && !parked){
             const double travelSpeed=pursue(tx,ty,dt,turn);
             stepGait(travelSpeed/s,dt);
-            if(travelSpeed>0 || gaitIndex>0){
+            if(travelSpeed>0 || gaitIndex>0 || gait>.12){
                 movedAt=t;
-                quiet=0;
+                progress=quiet=0;
             }
         }
         if(drag){
@@ -306,9 +356,15 @@ struct Pet {
                 if(pointerQuiet>.30)hz=15;
             }
             progress=pushPhase;
-        }else if(t-actionTime<duration){
-            clip=action;progress=(t-actionTime)/duration;
-        }else if(gaitIndex){
+        }else if(duration>0){
+            const double elapsed=t-actionTime;
+            if(releasing() && elapsed<plantTime){
+                clip=black_stretch;progress=pushPhase+5.*elapsed;
+            }else{
+                const double lead=releasing()?plantTime:0.;
+                clip=action;progress=(elapsed-lead)/(duration-lead);
+            }
+        }else if(gaitIndex || gait>.12){
             clip=strideClip();progress=phase;
         }else if(quiet>=4.4){
             clip=black_sleep;progress=std::fmod((quiet-4.4)/3.6,1.);hz=10;
@@ -318,7 +374,7 @@ struct Pet {
             clip=black_sit;progress=(quiet-1.1)/4;hz=12;
         }else if(quiet>=.70){
             clip=black_sitDown;progress=(quiet-.70)/.40;hz=60;
-        }else if(quiet>.55)hz=15;
+        }else if(quiet>.67)hz=30;
         int id=frame(clip,angle,progress)+(orange?coatOffset:0);
         cat.show(atlas,id,s/bakeScale,x,y);
         return 1/std::min(hz,double(activeHz));
@@ -396,10 +452,7 @@ struct App {
         if(f&RI_MOUSE_LEFT_BUTTON_UP){held=false;pet.endPush(t);}
         if(f&RI_MOUSE_RIGHT_BUTTON_DOWN)pet.play(black_pawRight,.42,t);
         if(f&RI_MOUSE_MIDDLE_BUTTON_DOWN)pet.play(black_pawBoth,.52,t);
-        if(f&(RI_MOUSE_WHEEL|RI_MOUSE_HWHEEL)){
-            if(pet.action.first!=black_roll.first || t-pet.actionTime>=.64)
-                pet.play(black_roll,.64,t);
-        }
+        if(f&(RI_MOUSE_WHEEL|RI_MOUSE_HWHEEL))pet.scroll(t);
     }
     static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
         auto self=reinterpret_cast<App*>(GetWindowLongPtr(w,GWLP_USERDATA));
@@ -493,7 +546,7 @@ struct App {
                         if(u>=3 && u<6)pet.beginPush(t);
                         else if(pet.drag)pet.endPush(t);
                         pet.orange=u>=7;
-                        if(u>=8&&pet.actionTime<0)pet.play(black_roll,.64,t);
+                        if(u>=8&&pet.actionTime<start+8)pet.scroll(t);
                     }else{
                         if(held && !(GetAsyncKeyState(VK_LBUTTON)&0x8000)){
                             held=false;pet.endPush(t);

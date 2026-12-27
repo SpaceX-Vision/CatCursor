@@ -8,7 +8,8 @@ const tau = Math.PI * 2, scale = 1.5;
 const plan = [
     ['step',40,20], ['walk',40,72], ['jog1',40,28], ['jog2',40,28],
     ['jog3',40,28], ['jog4',40,28], ['run',40,48], ['idle',40,8], ['stretch',40,48],
-    ['pawLeft',16,28], ['pawRight',16,28], ['pawBoth',16,32],
+    ['pawLeft',40,32], ['pawRight',40,32], ['pawBoth',40,36],
+    ['unpushL',40,18], ['unpushR',40,18], ['unroll',1,22], ['softStep',40,16],
     ['sitDown',1,24], ['sit',1,40], ['lieDown',1,88], ['sleep',1,36],
     ['wake',1,28], ['roll',1,54], ['spinFall',1,132], ['purr360',1,56]
 ];
@@ -69,11 +70,12 @@ if (isMainThread) {
     const side=480, origin=side/2;
     const canvas=createCanvas(side,side),ctx=canvas.getContext('2d');
     const tile=createCanvas(1,1);
-    const anchored = new Set(['idle','sitDown','sit','lieDown','sleep','wake']);
+    const anchored = new Set(['idle','sitDown','sit','lieDown','sleep','wake',
+        'unpushL','unpushR','unroll','softStep','pawLeft','pawRight','pawBoth']);
     function bake({key,coat,count,angle}) {
         const samples=[];
         let left=side,top=side,right=0,bottom=0;
-        const loop=key==='step' || key.startsWith('jog') || CatClips.clips[key]?.loop;
+        const loop=key==='step' || key==='softStep' || key.startsWith('jog') || CatClips.clips[key]?.loop;
         for(let f=0; f<count; f++) {
             ctx.resetTransform();
             ctx.clearRect(0,0,side,side);
