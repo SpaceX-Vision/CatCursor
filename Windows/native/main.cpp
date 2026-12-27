@@ -6,8 +6,25 @@
 #include <string>
 #include <fstream>
 #include "graphics.h"
+#include <vector>
 
-constexpr double pi=3.141592653589793, tau=2*pi, interval=1./60;
+constexpr double pi=3.141592653589793, tau=2*pi;
+constexpr int maxHz = 200;
+int screenRate(HMONITOR monitor, RECT& area, double& dpi){
+    MONITORINFOEX info{};
+    info.cbSize=sizeof(info);
+    check(GetMonitorInfo(monitor, &info)!=FALSE);
+    area=info.rcMonitor;
+    UINT a=96,b=96;
+    GetDpiForMonitor(monitor,MDT_EFFECTIVE_DPI,&a,&b);
+    dpi=a/96.;
+    DEVMODE mode{};
+    mode.dmSize=sizeof(mode);
+    if (EnumDisplaySettings(info.szDevice,ENUM_CURRENT_SETTINGS,&mode) &&
+        mode.dmDisplayFrequency>1)
+        return std::clamp(int(mode.dmDisplayFrequency), 24, maxHz);
+    return maxHz;
+}
 double now(){
     using namespace std::chrono;
     static auto start=steady_clock::now();
@@ -20,7 +37,8 @@ struct Pet {
     RECT area{};
     double dpi=1,x=0,y=0,angle=-pi/4,phase=0,lastMove=0,actionTime=-10;
     double ballX=0,ballY=0,vx=0,vy=0,spin=0,released=-10,wake=-10;
-    double lastTurn=-10;
+    double lastTurn=-10, travel=0, pushPhase=0;
+    int activeHz=maxHz;
     int direction=0,turns=0;
     int size=78;
     bool orange=false,drag=false;
@@ -44,22 +62,24 @@ struct Pet {
         bool changed=monitor!=screen;
         if(changed){
             screen=monitor;
-            MONITORINFO info{};info.cbSize=sizeof(info);
-            GetMonitorInfo(screen,&info);area=info.rcMonitor;
-            UINT a=96,b=96;GetDpiForMonitor(screen,MDT_EFFECTIVE_DPI,&a,&b);
-            dpi=a/96.;
+            activeHz=screenRate(screen,area,dpi);
         }
         double s=dpi*size/100.;
         if(changed){
             x=p.x+36*s;y=p.y-10*s;last=p;lastMove=t;
-            released=-10;vx=vy=0;
+            released=-10;vx=vy=travel=0;
+            turns=direction=0;
         }
         double dx=p.x-last.x,dy=p.y-last.y;
         if(dx||dy){
             if(t-lastMove>4.4)wake=t;
+            if(t-lastMove>.19 || drag)travel=0;
             lastMove=t;
-            if(!drag && std::abs(dx)>6*dpi){
-                int sign=dx>0?1:-1;
+            // Integrate motion across the shorter samples on high-refresh displays.
+            if(!drag && dx!=0)travel=(travel*dx<0?0:travel)+dx;
+            if(!drag && std::abs(travel)>6*dpi){
+                int sign=travel>0?1:-1;
+                travel=0;
                 if(sign!=direction){
                     turns=t-lastTurn<.19?turns+1:1;
                     direction=sign;lastTurn=t;
@@ -75,20 +95,28 @@ struct Pet {
         double dist=std::hypot(ax,ay);
         double desired=angle;
         if(dist>6*s)desired=std::atan2(ax,ay/.55);
-        if(quiet>.35&&!drag)desired=-pi/4;
+        // Turning for a nap must not orbit the stationary pointer.
+        const bool settled=quiet>=.30 && !drag;
+        if(settled)desired=-pi/4;
         angle=std::remainder(angle+std::clamp(std::remainder(desired-angle,tau),-14*dt,14*dt),tau);
         double gap=(drag?48:36)*s;
         double tx=p.x-gap*std::sin(angle),ty=p.y-gap*.42*std::cos(angle);
         tx=std::clamp(tx,area.left+32*s,area.right-32*s);
         ty=std::clamp(ty,area.top+80*s,area.bottom-12*s);
+        if(settled){tx=x;ty=y;}
         double speed=std::hypot(tx-x,ty-y)/s;
         double follow=1-std::exp(-dt*(drag?28:15));
         x+=(tx-x)*follow;y+=(ty-y)*follow;
         if(speed<.3){x=tx;y=ty;}
         Clip clip=black_idle;
-        double progress=std::fmod(t/4,1.),hz=60;
+        double progress=std::fmod(t/4,1.),hz=activeHz;
         if(drag){
-            clip=black_stretch;progress=std::fmod(t/2.8,1.);
+            clip=black_stretch;
+            if(quiet<.07) {
+                const double stride=std::clamp(speed*.032,1.25,2.4);
+                pushPhase=std::fmod(pushPhase+dt*stride,1.);
+            }
+            progress=pushPhase;
         }else if(t-actionTime<duration){
             clip=action;progress=(t-actionTime)/duration;
         }else if(t-wake<.32 && speed<45){
@@ -96,20 +124,23 @@ struct Pet {
         }else if(quiet>=4.4){
             clip=black_sleep;progress=std::fmod((quiet-4.4)/3.6,1.);hz=10;
         }else if(quiet>=2.3){
-            clip=black_lieDown;progress=(quiet-2.3)/2.1;hz=20;
+            clip=black_lieDown;progress=(quiet-2.3)/2.1;hz=42;
         }else if(quiet>=1.1){
             clip=black_sit;progress=(quiet-1.1)/4;hz=12;
+        }else if(quiet>=.70){
+            clip=black_sitDown;progress=(quiet-.70)/.40;hz=60;
         }else if(speed>2.5){
             clip=speed>20?black_run:black_walk;
             phase=std::fmod(phase+dt*(speed>20?2.27:1.39),1.);
             progress=phase;
-        }else if(quiet>.85)hz=15;
+        }else if(quiet>.55)hz=15;
         int id=frame(clip,angle,progress)+(orange?coatOffset:0);
-        cat.show(atlas,id,s/2,x,y);
+        cat.show(atlas,id,s/bakeScale,x,y);
         if(drag || t-released<.9){
             if(drag){
-                vx=std::clamp(.65*vx+.35*dx/dt,-1100*s,1100*s);
-                vy=std::clamp(.65*vy+.35*dy/dt,-1100*s,1100*s);
+                const double gain=1-std::exp(-dt*25.85);
+                vx=std::clamp(vx+(dx/dt-vx)*gain,-1100*s,1100*s);
+                vy=std::clamp(vy+(dy/dt-vy)*gain,-1100*s,1100*s);
                 ballX=p.x;ballY=p.y+16*s;
             }else{
                 vx*=std::exp(-5*dt);vy*=std::exp(-5*dt);
@@ -117,10 +148,10 @@ struct Pet {
             }
             spin=std::fmod(spin+std::hypot(vx,vy)*dt/(tau*17*s),1.);
             int alpha=drag?255:int(255*std::min(1.,(.9-t+released)*2));
-            yarn.show(atlas,frame(ball,0,spin),s/2,ballX,ballY,alpha);
-            hz=60;
+            yarn.show(atlas,frame(ball,0,spin),s/bakeScale,ballX,ballY,alpha);
+            hz=(drag && quiet>.30) ? 15 : activeHz;
         }else yarn.hide();
-        return 1/hz;
+        return 1/std::min(hz,double(activeHz));
     }
 };
 
@@ -167,7 +198,7 @@ struct App {
         AppendMenu(m,MF_SEPARATOR,0,nullptr);
         add(55,L"小",pet.size==55);add(78,L"中",pet.size==78);add(116,L"大",pet.size==116);
         AppendMenu(m,MF_SEPARATOR,0,nullptr);
-        add(3,paused?L"恢复猫猫光标":L"暂停并恢复系统指针");add(4,L"退出");
+        add(3,paused?L"恢复猫猫光标":L"暂停猫猫光标");add(4,L"退出");
         POINT p{};GetCursorPos(&p);SetForegroundWindow(control);
         int id=TrackPopupMenu(m,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,control,nullptr);
         DestroyMenu(m);PostMessage(control,WM_NULL,0,0);
@@ -252,7 +283,9 @@ struct App {
         for(auto w:{pet.cat.hwnd,pet.yarn.hwnd,control})if(w)DestroyWindow(w);
     }
     void run(){
-        double last=-1,deadline=0,armed=-1,report=0,shortest=1;
+        double last=-1,deadline=0,armed=-1,report=0;
+        std::vector<double> gaps;
+        if(benchmark)gaps.reserve(10*maxHz);
         int frames=0,total=0;
         double start=now();
         while(!quit){
@@ -263,15 +296,27 @@ struct App {
             if(quit)break;
             double t=now();
             if(!paused){
-                if(dirty){deadline=std::min(deadline,last+interval);dirty=false;}
-                if(t>=deadline && t-last>=interval){
+                // Raw input wakes a sleeping cat immediately. A stream of input
+                // must not move an already-scheduled frame earlier on every event.
+                if(dirty){
+                    deadline=std::min(deadline,last+1./pet.activeHz);
+                    dirty=false;
+                }
+                if(t>=deadline){
                     POINT p=pet.last;GetCursorPos(&p);
                     if(benchmark){
                         double u=t-start;
                         if(u>=10){
+                            check(!gaps.empty());
+                            std::sort(gaps.begin(),gaps.end());
                             std::ofstream out("benchmark.txt");
-                            out<<"seconds "<<u<<" frames "<<total<<" fps "<<total/u<<" minimum_interval_ms "<<shortest*1000<<"\n";
-                            check(shortest>=interval && total>0);break;
+                            out<<"seconds "<<u<<" frames "<<total<<" fps "<<total/u
+                               <<" target_hz "<<pet.activeHz
+                               <<" median_ms "<<gaps[gaps.size()/2]
+                               <<" p95_ms "<<gaps[gaps.size()*95/100]
+                               <<" p99_ms "<<gaps[gaps.size()*99/100]
+                               <<" worst_ms "<<gaps.back()<<"\n";
+                            break;
                         }
                         p={LONG(700+350*sin(u*4)),LONG(600+210*sin(u*6))};
                         pet.drag=u>=3&&u<6;
@@ -286,11 +331,15 @@ struct App {
                     }
                     double dt=std::clamp(t-last,.001,.1);
                     double period=pet.render(p,t,dt);
-                    if(total)shortest=std::min(shortest,t-last);
-                    ++total;++frames;last=t;deadline=t+std::max(interval,period);
+                    if(benchmark && total)gaps.push_back((t-last)*1000);
+                    // Keep the clock phase for small timer delays. Skip missed
+                    // slots rather than doing a burst after a slow frame.
+                    if(!total || t-deadline>period*.35)deadline=t;
+                    deadline+=period;
+                    ++total;++frames;last=t;
                     if(!benchmark&&t-report>=2){
                         fps=frames/(t-report);frames=0;report=t;
-                        swprintf_s(tray.szTip,L"猫猫光标 · %.1f FPS",fps);
+                        swprintf_s(tray.szTip,L"猫猫光标 · %.1f FPS · 移动上限 %d Hz",fps,pet.activeHz);
                         Shell_NotifyIcon(NIM_MODIFY,&tray);
                     }
                 }
@@ -321,7 +370,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
         app.init(instance);app.run();
     }catch(...){
         code=1;
-        if(!*args)MessageBox(nullptr,L"猫猫光标运行失败，已尝试恢复系统指针。",L"猫猫光标",MB_ICONERROR);
+        if(!*args)MessageBox(nullptr,L"猫猫光标运行失败。",L"猫猫光标",MB_ICONERROR);
     }
     CoUninitialize();CloseHandle(single);return code;
 }
