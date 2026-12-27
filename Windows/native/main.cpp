@@ -136,16 +136,31 @@ struct Pet {
         movedAt=t;
     }
 
+    // Use logical pixels for the chase profile. Smooth ramps leave nearby
+    // motion unchanged and add a second gear on very wide desktops.
+    static double ramp(double distance,double begin,double end){
+        const double a=std::clamp((distance-begin)/(end-begin),0.,1.);
+        return a*a*(3.-2.*a);
+    }
+    static double farChase(double distance){return ramp(distance,180.,640.);}
+
     // The distance to the pointer determines when to brake. Neither an idle
     // timer's long step nor a faraway pointer can produce a one-frame leap.
     double pursue(double tx,double ty,double dt,double turn){
         const double dx=tx-x,dy=ty-y;
         const double remaining=std::hypot(dx,dy);
-        const double top=1440*dpi;
-        const double maxAccel=5200*dpi, maxBrake=9300*dpi;
+        const double distance=remaining/dpi;
+        const double boost=farChase(distance);
+        const double wide=ramp(distance,1850.,3400.);
+        const double top=(1440.+4240.*boost+1780.*wide)*dpi;
+        const double maxAccel=(5200.+36200.*boost+9700.*wide)*dpi;
+        // Carry the braking authority through a rapid direction change, even
+        // if the pointer suddenly comes back into the near zone.
+        const double fast=std::clamp((std::hypot(vx,vy)/dpi-1440.)/1600.,0.,1.);
+        const double maxBrake=(9300.+60100.*std::max(boost,fast)+13000.*wide)*dpi;
         if(remaining<.45){x=tx;y=ty;vx=vy=0;return 0;}
         const double align=.16+.84*std::max(0.,std::cos(turn));
-        const double target=std::min({top*align,remaining*9.5,std::sqrt(1.6*maxBrake*remaining)});
+        const double target=std::min({top*align,remaining*(9.5+2.2*boost),std::sqrt(1.6*maxBrake*remaining)});
         double dvx=dx/remaining*target-vx,dvy=dy/remaining*target-vy;
         const double limit=(vx*dvx+vy*dvy<0 ? maxBrake : maxAccel)*dt;
         const double gain=std::min(1.,limit/std::max(1e-8,std::hypot(dvx,dvy)));
@@ -169,8 +184,10 @@ struct Pet {
         gait+=std::clamp(demand-gait,-dt*31.,dt*31.);
         while(gaitIndex<7 && gait>gaitIndex+.60)++gaitIndex;
         while(gaitIndex>0 && gait<gaitIndex-.60)--gaitIndex;
+        const double sprint=ramp(std::hypot(vx,vy)/dpi,1440.,4000.);
         const double rate=u<140 ? std::min(u/40.,3.5)
-                               : 3.5+2.05*(1-std::exp(-(u-140.)/880.));
+                               : 3.5+2.05*(1-std::exp(-(u-140.)/880.))+.95*sprint
+                               +.50*ramp(std::hypot(vx,vy)/dpi,3950.,5680.);
         cadence+=(rate-cadence)*(1-std::exp(-dt/.042));
         if(gaitIndex)phase=std::fmod(phase+dt*cadence,1.);
     }
@@ -238,6 +255,9 @@ struct Pet {
         }
         last=p;
         if(!drag && t-wake<riseDuration){
+            // A distant target shortens the wake-up without skipping its first pose.
+            if(t>wake && riseFrom>=4.12)
+                wake-=std::min(dt,.025)*1.10*farChase(std::hypot(p.x-x,p.y-y)/dpi);
             drawRise(t,s);
             return 1./activeHz;
         }
@@ -252,7 +272,7 @@ struct Pet {
         if(std::hypot(ax,ay)>6*s)desired=std::atan2(ax,ay/(drag?.55:.42));
         if(settled)desired=-pi/4;
         const double turn=std::remainder(desired-angle,tau);
-        const double turnLimit=(drag?14.:17.)*dt;
+        const double turnLimit=(drag ? 14. : 17.+5.*farChase(std::hypot(ax,ay)/dpi))*dt;
         angle=std::remainder(angle+std::clamp(turn,-turnLimit,turnLimit),tau);
         // The stand-off point is based on the approach line, independent
         // of the gradual rotation of the drawing.
