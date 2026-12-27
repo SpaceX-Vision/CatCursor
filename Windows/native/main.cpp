@@ -6,7 +6,6 @@
 #include <string>
 #include <fstream>
 #include "graphics.h"
-#include "laser.h"
 
 constexpr double pi=3.141592653589793, tau=2*pi, interval=1./60;
 double now(){
@@ -127,7 +126,6 @@ struct Pet {
 
 struct App {
     Pet pet;
-    Laser laser;
     NOTIFYICONDATA tray{};
     HWND control=nullptr;
     HANDLE timer=nullptr;
@@ -154,7 +152,7 @@ struct App {
         if(paused){
             wcscpy_s(tray.szTip,L"猫猫光标 · 已暂停");
             Shell_NotifyIcon(NIM_MODIFY,&tray);
-            laser.set(0);pet.cat.hide();pet.yarn.hide();
+            pet.cat.hide();pet.yarn.hide();
             CancelWaitableTimer(timer);
         }else{
             pet.screen=nullptr;dirty=true;
@@ -193,7 +191,7 @@ struct App {
         if(f&RI_MOUSE_LEFT_BUTTON_DOWN){
             GetCursorPos(&down);held=true;pet.play(black_pawLeft,.42,t);
         }
-        if(f&RI_MOUSE_LEFT_BUTTON_UP){held=false;pet.drop(t);laser.set(1);}
+        if(f&RI_MOUSE_LEFT_BUTTON_UP){held=false;pet.drop(t);}
         if(f&RI_MOUSE_RIGHT_BUTTON_DOWN)pet.play(black_pawRight,.42,t);
         if(f&RI_MOUSE_MIDDLE_BUTTON_DOWN)pet.play(black_pawBoth,.52,t);
         if(f&(RI_MOUSE_WHEEL|RI_MOUSE_HWHEEL)){
@@ -240,7 +238,6 @@ struct App {
         CreateDirectory(prefs.c_str(),nullptr);prefs+=L"\\preferences.txt";
         settings(false);
         if(benchmark)return;
-        laser.init();
         RAWINPUTDEVICE mouse{1,2,RIDEV_INPUTSINK,control};
         check(RegisterRawInputDevices(&mouse,1,sizeof(mouse))!=FALSE);
         tray.cbSize=sizeof(tray);tray.hWnd=control;tray.uID=1;
@@ -250,7 +247,6 @@ struct App {
         check(Shell_NotifyIcon(NIM_ADD,&tray)!=FALSE);
     }
     ~App(){
-        laser.set(0);
         if(tray.hWnd)Shell_NotifyIcon(NIM_DELETE,&tray);
         if(timer)CloseHandle(timer);
         for(auto w:{pet.cat.hwnd,pet.yarn.hwnd,control})if(w)DestroyWindow(w);
@@ -258,8 +254,6 @@ struct App {
     void run(){
         double last=-1,deadline=0,armed=-1,report=0,shortest=1;
         int frames=0,total=0;
-        HANDLE waits[]{timer,laser.guard};
-        int count=benchmark?1:2;
         double start=now();
         while(!quit){
             MSG msg;
@@ -292,7 +286,6 @@ struct App {
                     }
                     double dt=std::clamp(t-last,.001,.1);
                     double period=pet.render(p,t,dt);
-                    if(!benchmark)laser.set(pet.drag?2:1);
                     if(total)shortest=std::min(shortest,t-last);
                     ++total;++frames;last=t;deadline=t+std::max(interval,period);
                     if(!benchmark&&t-report>=2){
@@ -309,17 +302,15 @@ struct App {
                     armed=deadline;
                 }
             }else armed=-1;
-            DWORD result=MsgWaitForMultipleObjectsEx(count,waits,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+            DWORD result=MsgWaitForMultipleObjectsEx(1,&timer,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
             if(result==WAIT_OBJECT_0)armed=-1;
-            check(result!=WAIT_FAILED && (benchmark || result!=WAIT_OBJECT_0+1));
+            check(result!=WAIT_FAILED);
         }
         check(!failed);
     }
 };
 
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
-    if(!wcsncmp(args,L"--guard ",8))return guardMain(args);
-    if(!wcscmp(args,L"--restore"))return restoreScheme()?0:1;
     HANDLE single=CreateMutex(nullptr,FALSE,L"Local\\CatCursor.Windows");
     if(!single||GetLastError()==ERROR_ALREADY_EXISTS)return 2;
     if(FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)))return 1;
