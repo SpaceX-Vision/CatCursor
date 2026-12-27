@@ -6,6 +6,7 @@
 #include <string>
 #include <fstream>
 #include "graphics.h"
+#include "taskbar.h"
 #include <vector>
 
 constexpr double pi=3.141592653589793, tau=2*pi;
@@ -328,7 +329,7 @@ struct Pet {
         const double reach=drag?1.:(releasing()?1.-ramp(t-actionTime,plantTime,duration):0.);
         const double face=drag?angle:desired, gap=(36+12*reach)*s;
         const double tx=std::clamp(p.x-gap*std::sin(face),area.left+32*s,area.right-32*s);
-        const double ty=std::clamp(p.y-gap*.42*std::cos(face),area.top+80*s,area.bottom-12*s);
+        const double ty=std::clamp(p.y-gap*.42*std::cos(face),area.top+80*s,area.bottom-29*s);
         Clip clip=black_idle;
         double progress=std::min(quiet,.69)/4.,hz=activeHz;
         if(!drag && !settled && !parked){
@@ -383,6 +384,7 @@ struct Pet {
 
 struct App {
     Pet pet;
+    Taskbars bars;
     NOTIFYICONDATA tray{};
     HWND control=nullptr;
     HANDLE timer=nullptr;
@@ -444,6 +446,7 @@ struct App {
         if(!f&&!m.lLastX&&!m.lLastY)return;
         dirty=true;
         if(!f)return;
+        bars.nextCheck=0;
         double t=now();
         if(f&RI_MOUSE_LEFT_BUTTON_DOWN){
             held=GetCursorPos(&down)!=FALSE;
@@ -458,13 +461,20 @@ struct App {
         auto self=reinterpret_cast<App*>(GetWindowLongPtr(w,GWLP_USERDATA));
         if(self)try{
             if(msg==WM_INPUT)self->input(reinterpret_cast<HRAWINPUT>(lp));
-            if(msg==WM_DISPLAYCHANGE || (msg==WM_DPICHANGED && w==self->control))
+            if(w==self->control && (msg==WM_DISPLAYCHANGE || msg==WM_DPICHANGED)){
                 self->pet.desktop.screens.clear();
+                self->bars.refresh();
+            }
+            if(w==self->control && msg==WM_SETTINGCHANGE && wp==SPI_SETWORKAREA)
+                self->bars.refresh();
             if(msg==WM_APP+1){
                 if(lp==WM_RBUTTONUP)self->menu();
                 if(lp==WM_LBUTTONDBLCLK)self->pause();
             }
-            if(msg==self->taskbar&&!self->benchmark)Shell_NotifyIcon(NIM_ADD,&self->tray);
+            if(w==self->control && msg==self->taskbar && !self->benchmark){
+                self->bars.refresh();
+                Shell_NotifyIcon(NIM_ADD,&self->tray);
+            }
             if(msg==WM_CLOSE||msg==WM_ENDSESSION){self->quit=true;return 0;}
         }catch(...){self->failed=self->quit=true;}
         return DefWindowProc(w,msg,wp,lp);
@@ -493,6 +503,7 @@ struct App {
         CreateDirectory(prefs.c_str(),nullptr);prefs+=L"\\preferences.txt";
         settings(false);
         if(benchmark)return;
+        bars.refresh();
         RAWINPUTDEVICE mouse{1,2,RIDEV_INPUTSINK,control};
         check(RegisterRawInputDevices(&mouse,1,sizeof(mouse))!=FALSE);
         tray.cbSize=sizeof(tray);tray.hWnd=control;tray.uID=1;
@@ -555,6 +566,7 @@ struct App {
                     }
                     double dt=std::clamp(t-last,.001,.1);
                     double period=pet.render(p,t,dt);
+                    if(!benchmark)bars.keepVisible(pet.cat.hwnd,t);
                     if(benchmark && total)gaps.push_back((t-last)*1000);
                     // Keep the clock phase for small timer delays. Skip missed
                     // slots rather than doing a burst after a slow frame.
