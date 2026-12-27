@@ -10,21 +10,73 @@
 
 constexpr double pi=3.141592653589793, tau=2*pi;
 constexpr int maxHz = 200;
-int screenRate(HMONITOR monitor, RECT& area, double& dpi){
-    MONITORINFOEX info{};
-    info.cbSize=sizeof(info);
-    check(GetMonitorInfo(monitor, &info)!=FALSE);
-    area=info.rcMonitor;
-    UINT a=96,b=96;
-    GetDpiForMonitor(monitor,MDT_EFFECTIVE_DPI,&a,&b);
-    dpi=a/96.;
-    DEVMODE mode{};
-    mode.dmSize=sizeof(mode);
-    if (EnumDisplaySettings(info.szDevice,ENUM_CURRENT_SETTINGS,&mode) &&
-        mode.dmDisplayFrequency>1)
-        return std::clamp(int(mode.dmDisplayFrequency), 24, maxHz);
-    return maxHz;
-}
+// Cache the desktop's physical rectangles and timing. Mouse coordinates are
+// global, so crossing an internal edge does not start a new animation.
+struct Desktop {
+    struct Display {
+        HMONITOR id;
+        RECT bounds;
+        double scale;
+        int hz;
+    };
+    std::vector<Display> screens;
+
+    static BOOL CALLBACK collect(HMONITOR id,HDC,LPRECT rect,LPARAM context){
+        auto* desktop=reinterpret_cast<Desktop*>(context);
+        try { desktop->screens.push_back({id,*rect,1.,maxHz}); }
+        catch(...){return FALSE;}
+        return TRUE;
+    }
+    void refresh(){
+        screens.clear();
+        check(EnumDisplayMonitors(nullptr,nullptr,collect,reinterpret_cast<LPARAM>(this))
+              && !screens.empty());
+        for(auto& d:screens){
+            MONITORINFOEX info{};
+            info.cbSize=sizeof(info);
+            if(!GetMonitorInfo(d.id,&info))continue;
+            UINT x=96,y=96;
+            if(SUCCEEDED(GetDpiForMonitor(d.id,MDT_EFFECTIVE_DPI,&x,&y)) && x)
+                d.scale=x/96.;
+            DEVMODE mode{};
+            mode.dmSize=sizeof(mode);
+            if(EnumDisplaySettings(info.szDevice,ENUM_CURRENT_SETTINGS,&mode)
+               && mode.dmDisplayFrequency>1)
+                d.hz=std::clamp(int(mode.dmDisplayFrequency),24,maxHz);
+        }
+    }
+    const Display* containing(POINT p)const{
+        for(const auto& d:screens)if(PtInRect(&d.bounds,p))return &d;
+        return nullptr;
+    }
+    const Display& at(POINT p)const{
+        if(auto* d=containing(p))return *d;
+        auto nearest=MonitorFromPoint(p,MONITOR_DEFAULTTONEAREST);
+        for(const auto& d:screens)if(d.id==nearest)return d;
+        return screens.front();
+    }
+    // Expand only through touching monitors at this row/column. A virtual
+    // bounding box alone would let the cat run into gaps on offset displays.
+    RECT reachable(const Display& here,POINT p)const{
+        RECT span=here.bounds;
+        for(size_t pass=1;pass<screens.size();++pass){
+            const RECT prev=span;
+            for(const auto& d:screens){
+                const auto& r=d.bounds;
+                if(p.y>=r.top && p.y<r.bottom){
+                    if(r.right==span.left)span.left=r.left;
+                    if(r.left==span.right)span.right=r.right;
+                }
+                if(p.x>=r.left && p.x<r.right){
+                    if(r.bottom==span.top)span.top=r.top;
+                    if(r.top==span.bottom)span.bottom=r.bottom;
+                }
+            }
+            if(EqualRect(&span,&prev))break;
+        }
+        return span;
+    }
+};
 double now(){
     using namespace std::chrono;
     static auto start=steady_clock::now();
@@ -33,8 +85,8 @@ double now(){
 struct Pet {
     Atlas atlas;
     Layer cat;
-    HMONITOR screen=nullptr;
-    RECT area{};
+    Desktop desktop;
+    bool positioned=false;
     double dpi=1,x=0,y=0,angle=-pi/4,phase=0,lastMove=0,actionTime=-10;
     double wake=-10;
     double lastTurn=-10, travel=0, pushPhase=0;
@@ -63,14 +115,17 @@ struct Pet {
         return c.first+d*c.count+std::clamp(int(progress*c.count),0,c.count-1);
     }
     double render(POINT p,double t,double dt){
-        auto monitor=MonitorFromPoint(p,MONITOR_DEFAULTTONEAREST);
-        bool changed=monitor!=screen;
-        if(changed){
-            screen=monitor;
-            activeHz=screenRate(screen,area,dpi);
-        }
+        const bool refresh=desktop.screens.empty();
+        if(refresh)desktop.refresh();
+        const auto& display=desktop.at(p);
+        const RECT area=desktop.reachable(display,p);
+        activeHz=display.hz;
+        dpi=display.scale;
         double s=dpi*size/100.;
-        if(changed){
+        // Preserve position, direction, and gait at a seam. Only initialize
+        // on launch, resume, or if the previous surface has disappeared.
+        if(!positioned || (refresh && !desktop.containing(last))){
+            positioned=true;
             x=p.x+36*s;y=p.y-10*s;last=p;lastMove=t;
             travel=0;
             turns=direction=0;
@@ -117,12 +172,19 @@ struct Pet {
         double progress=std::fmod(t/4,1.),hz=activeHz;
         if(drag){
             clip=black_stretch;
-            if(quiet<.07) {
-                const double stride=std::clamp(speed*.032,1.25,2.4);
-                pushPhase=std::fmod(pushPhase+dt*stride,1.);
+            // Use the cat's actual travel per second, independent of DPI
+            // and refresh rate, instead of using the distance to the target.
+            const double velocity=speed*follow/dt;
+            if(quiet<.07 || velocity>30){
+                const double cadence=1.45+3.1*velocity/(velocity+480.);
+                pushPhase=std::fmod(pushPhase+dt*cadence,1.);
+            }else{
+                // Finish the current half step before stopping on both paws.
+                const double plant=std::ceil(pushPhase*2.)*.5;
+                pushPhase=std::fmod(std::min(plant,pushPhase+dt*3.),1.);
+                if(quiet>.30)hz=15;
             }
             progress=pushPhase;
-            if(quiet>.30)hz=15;
         }else if(t-actionTime<duration){
             clip=action;progress=(t-actionTime)/duration;
         }else if(t-wake<.32 && speed<45){
@@ -177,7 +239,7 @@ struct App {
             pet.cat.hide();
             CancelWaitableTimer(timer);
         }else{
-            pet.screen=nullptr;dirty=true;
+            pet.positioned=false;pet.desktop.screens.clear();dirty=true;
         }
     }
     void menu(){
@@ -227,7 +289,7 @@ struct App {
         if(self)try{
             if(msg==WM_INPUT)self->input(reinterpret_cast<HRAWINPUT>(lp));
             if(msg==WM_DISPLAYCHANGE || (msg==WM_DPICHANGED && w==self->control))
-                self->pet.screen=nullptr;
+                self->pet.desktop.screens.clear();
             if(msg==WM_APP+1){
                 if(lp==WM_RBUTTONUP)self->menu();
                 if(lp==WM_LBUTTONDBLCLK)self->pause();

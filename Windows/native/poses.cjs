@@ -47,18 +47,27 @@ function poseAt(key, t, angle) {
         return pose;
     }
     if (key === 'stretch') {
-        // Keep the forepaws extended while the hips drive the back legs.
+        // Leave the forepaws outstretched. Each hind paw stays on the
+        // ground for 56% of its stride, so there is always a supporting foot.
         const reach = CatClips.stretchAt(t, 24);
-        const stride = clips.walk.pose(t, angle);
-        for (const name of ['legBL', 'legBR']) {
-            const foot = reach[name], step = stride[name];
-            foot.z += (step.z + 17) * 0.68;
-            foot.y = step.y * 0.76;
-            foot.curl = step.curl * 0.72;
+        const cycle = 2 * Math.PI * t;
+        const plant = 0.56;
+        for (const side of [1, -1]) {
+            const foot = side === 1 ? reach.legBL : reach.legBR;
+            const q = (t + (side === 1 ? 0 : 0.5)) % 1;
+            const swing = Math.max(0, (q - plant) / (1 - plant));
+            const lift = Math.sin(Math.PI * swing) ** 1.55;
+            // Linear ground contact, then a curved swing forward. Keep the
+            // contact velocity continuous at both ends of the swing.
+            foot.z = -24 + 18.5 * (1 + 2 * (ease(swing) - q) / plant);
+            foot.y = 13.5 * lift;
+            foot.x = side * (10 + 1.6 * lift);
+            foot.curl = 0.86 * lift;
         }
-        reach.pelvis.x += stride.pelvis.x * 0.60;
-        reach.pelvis.roll += stride.pelvis.roll * 0.66;
-        reach.pelvis.y += (stride.pelvis.y - 27.4) * 0.44;
+        reach.pelvis.x += 2.0 * Math.sin(cycle);
+        reach.pelvis.roll += 0.105 * Math.sin(cycle);
+        reach.pelvis.y += 1.25 * (1 - Math.cos(2 * cycle));
+        reach.tail.side += 0.10 * Math.sin(cycle - 0.45);
         return reach;
     }
     return clips[key].pose(t, angle);
