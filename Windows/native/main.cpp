@@ -32,11 +32,11 @@ double now(){
 }
 struct Pet {
     Atlas atlas;
-    Layer cat,yarn;
+    Layer cat;
     HMONITOR screen=nullptr;
     RECT area{};
     double dpi=1,x=0,y=0,angle=-pi/4,phase=0,lastMove=0,actionTime=-10;
-    double ballX=0,ballY=0,vx=0,vy=0,spin=0,released=-10,wake=-10;
+    double wake=-10;
     double lastTurn=-10, travel=0, pushPhase=0;
     int activeHz=maxHz;
     int direction=0,turns=0;
@@ -49,9 +49,14 @@ struct Pet {
     void play(Clip clip,double seconds,double t){
         action=clip;duration=seconds;actionTime=t;lastMove=t;wake=-10;
     }
-    void drop(double t){
+    void beginPush(double t){
+        if(drag)return;
+        drag=true;lastMove=t;pushPhase=0;
+        duration=0;wake=-10;turns=direction=0;travel=0;
+    }
+    void endPush(double t){
         if(!drag)return;
-        drag=false; released=t; lastMove=t;
+        drag=false;lastMove=t;duration=0;
     }
     static int frame(Clip c,double yaw,double progress){
         int d=(int(std::round(yaw*c.dirs/tau))%c.dirs+c.dirs)%c.dirs;
@@ -67,7 +72,7 @@ struct Pet {
         double s=dpi*size/100.;
         if(changed){
             x=p.x+36*s;y=p.y-10*s;last=p;lastMove=t;
-            released=-10;vx=vy=travel=0;
+            travel=0;
             turns=direction=0;
         }
         double dx=p.x-last.x,dy=p.y-last.y;
@@ -117,6 +122,7 @@ struct Pet {
                 pushPhase=std::fmod(pushPhase+dt*stride,1.);
             }
             progress=pushPhase;
+            if(quiet>.30)hz=15;
         }else if(t-actionTime<duration){
             clip=action;progress=(t-actionTime)/duration;
         }else if(t-wake<.32 && speed<45){
@@ -136,21 +142,6 @@ struct Pet {
         }else if(quiet>.55)hz=15;
         int id=frame(clip,angle,progress)+(orange?coatOffset:0);
         cat.show(atlas,id,s/bakeScale,x,y);
-        if(drag || t-released<.9){
-            if(drag){
-                const double gain=1-std::exp(-dt*25.85);
-                vx=std::clamp(vx+(dx/dt-vx)*gain,-1100*s,1100*s);
-                vy=std::clamp(vy+(dy/dt-vy)*gain,-1100*s,1100*s);
-                ballX=p.x;ballY=p.y+16*s;
-            }else{
-                vx*=std::exp(-5*dt);vy*=std::exp(-5*dt);
-                ballX+=vx*dt;ballY+=vy*dt;
-            }
-            spin=std::fmod(spin+std::hypot(vx,vy)*dt/(tau*17*s),1.);
-            int alpha=drag?255:int(255*std::min(1.,(.9-t+released)*2));
-            yarn.show(atlas,frame(ball,0,spin),s/bakeScale,ballX,ballY,alpha);
-            hz=(drag && quiet>.30) ? 15 : activeHz;
-        }else yarn.hide();
         return 1/std::min(hz,double(activeHz));
     }
 };
@@ -183,7 +174,7 @@ struct App {
         if(paused){
             wcscpy_s(tray.szTip,L"猫猫光标 · 已暂停");
             Shell_NotifyIcon(NIM_MODIFY,&tray);
-            pet.cat.hide();pet.yarn.hide();
+            pet.cat.hide();
             CancelWaitableTimer(timer);
         }else{
             pet.screen=nullptr;dirty=true;
@@ -220,9 +211,10 @@ struct App {
         if(!f)return;
         double t=now();
         if(f&RI_MOUSE_LEFT_BUTTON_DOWN){
-            GetCursorPos(&down);held=true;pet.play(black_pawLeft,.42,t);
+            held=GetCursorPos(&down)!=FALSE;
+            pet.play(black_pawLeft,.42,t);
         }
-        if(f&RI_MOUSE_LEFT_BUTTON_UP){held=false;pet.drop(t);}
+        if(f&RI_MOUSE_LEFT_BUTTON_UP){held=false;pet.endPush(t);}
         if(f&RI_MOUSE_RIGHT_BUTTON_DOWN)pet.play(black_pawRight,.42,t);
         if(f&RI_MOUSE_MIDDLE_BUTTON_DOWN)pet.play(black_pawBoth,.52,t);
         if(f&(RI_MOUSE_WHEEL|RI_MOUSE_HWHEEL)){
@@ -259,7 +251,7 @@ struct App {
         };
         control=window(0);
         DWORD overlay=WS_EX_NOACTIVATE|WS_EX_TRANSPARENT|WS_EX_LAYERED|WS_EX_TOPMOST;
-        pet.cat.hwnd=window(overlay);pet.yarn.hwnd=window(overlay);
+        pet.cat.hwnd=window(overlay);
         timer=CreateWaitableTimerEx(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
         if(!timer)timer=CreateWaitableTimer(nullptr,FALSE,nullptr);
         check(timer!=nullptr);
@@ -280,7 +272,7 @@ struct App {
     ~App(){
         if(tray.hWnd)Shell_NotifyIcon(NIM_DELETE,&tray);
         if(timer)CloseHandle(timer);
-        for(auto w:{pet.cat.hwnd,pet.yarn.hwnd,control})if(w)DestroyWindow(w);
+        for(auto w:{pet.cat.hwnd,control})if(w)DestroyWindow(w);
     }
     void run(){
         double last=-1,deadline=0,armed=-1,report=0;
@@ -319,15 +311,15 @@ struct App {
                             break;
                         }
                         p={LONG(700+350*sin(u*4)),LONG(600+210*sin(u*6))};
-                        pet.drag=u>=3&&u<6;
-                        if(u>=6&&pet.released<0)pet.released=t;
+                        if(u>=3 && u<6)pet.beginPush(t);
+                        else if(pet.drag)pet.endPush(t);
                         pet.orange=u>=7;
                         if(u>=8&&pet.actionTime<0)pet.play(black_roll,.64,t);
                     }else{
                         if(held && !(GetAsyncKeyState(VK_LBUTTON)&0x8000)){
-                            held=false;pet.drop(t);
+                            held=false;pet.endPush(t);
                         }
-                        if(held && std::hypot(p.x-down.x,p.y-down.y)>=3)pet.drag=true;
+                        if(held && !pet.drag && std::hypot(p.x-down.x,p.y-down.y)>=3)pet.beginPush(t);
                     }
                     double dt=std::clamp(t-last,.001,.1);
                     double period=pet.render(p,t,dt);

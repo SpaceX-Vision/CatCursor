@@ -25,7 +25,7 @@ struct Bitmap {
 class Atlas {
     ComPtr<IWICImagingFactory> factory;
     const BYTE* bytes=nullptr;
-    std::array<Bitmap,192> cache; // A full push cycle, yarn rotation and a recent turn.
+    std::array<Bitmap,192> cache; // Two full walking strides plus one running stride.
     unsigned next=0, oldest=0, count=0;
     size_t used=0;
     static constexpr size_t budget=24u*1024*1024;

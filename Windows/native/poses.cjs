@@ -47,7 +47,7 @@ function poseAt(key, t, angle) {
         return pose;
     }
     if (key === 'stretch') {
-        // Seat the front paws on the yarn while the hips drive the back legs.
+        // Keep the forepaws extended while the hips drive the back legs.
         const reach = CatClips.stretchAt(t, 24);
         const stride = clips.walk.pose(t, angle);
         for (const name of ['legBL', 'legBR']) {

@@ -18,7 +18,7 @@ if (isMainThread) {
     const jobs = [], frames = [], header = ['constexpr double bakeScale = '+scale+';'];
     let first = 0, done = 0;
     function clip(coat, key, dirs, count) {
-        const name = coat ? coat+'_'+key : key;
+        const name = coat+'_'+key;
         header.push('constexpr Clip '+name+'{'+[first,dirs,count].join(',')+'};');
         for(let d = 0; d < dirs; d++) {
             jobs.push({key,coat,count,first,angle:dirs===1 ? -Math.PI/4 : tau*d/dirs});
@@ -29,7 +29,6 @@ if (isMainThread) {
         if (coat === 'orange') header.push('constexpr int coatOffset = '+first+';');
         for(const row of plan) clip(coat,...row);
     }
-    clip('', 'ball', 1, 80);
     function finish(){
         const table = Buffer.alloc(first * 24);
         let offset = table.length;
@@ -70,20 +69,7 @@ if (isMainThread) {
     const canvas=createCanvas(side,side),ctx=canvas.getContext('2d');
     const tile=createCanvas(1,1);
     const anchored = new Set(['idle','sitDown','sit','lieDown','sleep','wake']);
-    function yarnDraw(count) {
-        const yarn = Function(fs.readFileSync('../../Resources/yarn.js','utf8')+';return createYarn()')();
-        yarn.bounds(-500,1000,-500,500,1,true);
-        const b = yarn.b;
-        b.x=b.z=0;
-        return f=>{
-            yarn.carry(b.x+tau*b.r/count,0,1/60);
-            b.x=0;
-            b.tail.forEach((p,i)=>{p.x=i*3.4;p.z=7*Math.sin(i*.62+tau*f/count)});
-            yarn.draw(ctx);
-        };
-    }
     function bake({key,coat,count,angle}) {
-        const yarn=key==='ball' ? yarnDraw(count) : null;
         const samples=[];
         let left=side,top=side,right=0,bottom=0;
         const loop=CatClips.clips[key]?.loop;
@@ -93,12 +79,9 @@ if (isMainThread) {
             ctx.save();
             ctx.translate(origin,origin);
             ctx.scale(scale,scale);
-            if (yarn) yarn(f);
-            else {
-                const pose=poseAt(key, f/(loop?count:count-1), angle);
-                pose.root.yaw+=angle;
-                CatRig.draw(ctx,pose,{coat});
-            }
+            const pose=poseAt(key, f/(loop?count:count-1), angle);
+            pose.root.yaw+=angle;
+            CatRig.draw(ctx,pose,{coat});
             ctx.restore();
             const pixels=canvas.data();
             let x0=side,y0=side,x1=-1,y1=-1;
