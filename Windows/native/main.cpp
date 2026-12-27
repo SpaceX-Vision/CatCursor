@@ -98,17 +98,100 @@ struct Pet {
     Clip action{};
     double duration=0;
 
+    // Keep the last accepted pointer as a fixed anchor while the cat rests.
+    // Motion is integrated in desktop pixels, separately from the pose clock.
+    double vx=0,vy=0,movedAt=0,riseDuration=0,riseFrom=0;
+    double gait=0,cadence=0,filteredSpeed=0;
+    int gaitIndex=0;
+
+    void resetMotion(){
+        vx=vy=0;
+        gait=filteredSpeed=cadence=phase=0;
+        gaitIndex=0;
+    }
+
+    void startRise(double quiet,double t){
+        if(quiet<.70)return;
+        resetMotion();
+        wake=t;
+        riseFrom=quiet;
+        if(quiet>=4.12)riseDuration=.28;
+        else if(quiet>=2.3)riseDuration=.16+.18*(quiet-2.3)/2.1;
+        else riseDuration=.16*std::min(1.,(quiet-.70)/.40);
+    }
+    // Stand up on the same spot, starting at the current resting posture.
+    void drawRise(double t,double scale){
+        const double left=std::max(0.,riseDuration-(t-wake));
+        Clip clip=black_sitDown;
+        double progress=left/.16;
+        if(riseFrom>=4.12){
+            clip=black_wake;
+            progress=1-left/riseDuration;
+        }else if(left>.16){
+            clip=black_lieDown;
+            progress=(left-.16)/.18;
+        }
+        int id=frame(clip,-pi/4,progress)+(orange?coatOffset:0);
+        cat.show(atlas,id,scale/bakeScale,x,y);
+        movedAt=t;
+    }
+
+    // The distance to the pointer determines when to brake. Neither an idle
+    // timer's long step nor a faraway pointer can produce a one-frame leap.
+    double pursue(double tx,double ty,double dt,double turn){
+        const double dx=tx-x,dy=ty-y;
+        const double remaining=std::hypot(dx,dy);
+        const double top=1440*dpi;
+        const double maxAccel=5200*dpi, maxBrake=9300*dpi;
+        if(remaining<.45){x=tx;y=ty;vx=vy=0;return 0;}
+        const double align=.16+.84*std::max(0.,std::cos(turn));
+        const double target=std::min({top*align,remaining*9.5,std::sqrt(1.6*maxBrake*remaining)});
+        double dvx=dx/remaining*target-vx,dvy=dy/remaining*target-vy;
+        const double limit=(vx*dvx+vy*dvy<0 ? maxBrake : maxAccel)*dt;
+        const double gain=std::min(1.,limit/std::max(1e-8,std::hypot(dvx,dvy)));
+        vx+=gain*dvx;vy+=gain*dvy;
+        if((dx*vx+dy*vy)*dt>=remaining*remaining){
+            x=tx;y=ty;vx=vy=0;
+            return remaining/dt;
+        }
+        x+=vx*dt;y+=vy*dt;
+        return std::hypot(vx,vy);
+    }
+
+    // All direction and gait variants share a single normalized stride phase.
+    // A damped speed estimate and separated thresholds avoid clip chatter.
+    void stepGait(double speed,double dt){
+        filteredSpeed+=(speed-filteredSpeed)*(1-std::exp(-dt/.043));
+        const double u=filteredSpeed;
+        double demand=0;
+        if(u>8) demand=std::min(2.,(u-8)/36.);
+        if(u>155) demand=2+5*std::clamp((u-155.)/405.,0.,1.);
+        gait+=std::clamp(demand-gait,-dt*31.,dt*31.);
+        while(gaitIndex<7 && gait>gaitIndex+.60)++gaitIndex;
+        while(gaitIndex>0 && gait<gaitIndex-.60)--gaitIndex;
+        const double rate=u<140 ? std::min(u/40.,3.5)
+                               : 3.5+2.05*(1-std::exp(-(u-140.)/880.));
+        cadence+=(rate-cadence)*(1-std::exp(-dt/.042));
+        if(gaitIndex)phase=std::fmod(phase+dt*cadence,1.);
+    }
+    Clip strideClip()const{
+        static constexpr Clip stages[]={black_idle,black_step,black_walk,
+            black_jog1,black_jog2,black_jog3,black_jog4,black_run};
+        return stages[gaitIndex];
+    }
+
     void play(Clip clip,double seconds,double t){
-        action=clip;duration=seconds;actionTime=t;lastMove=t;wake=-10;
+        action=clip;duration=seconds;actionTime=t;lastMove=t;wake=-10;riseDuration=0;
     }
     void beginPush(double t){
         if(drag)return;
+        resetMotion();riseDuration=0;
         drag=true;lastMove=t;pushPhase=0;
         duration=0;wake=-10;turns=direction=0;travel=0;
     }
     void endPush(double t){
         if(!drag)return;
-        drag=false;lastMove=t;duration=0;
+        drag=false;lastMove=movedAt=t;duration=0;resetMotion();
     }
     static int frame(Clip c,double yaw,double progress){
         int d=(int(std::round(yaw*c.dirs/tau))%c.dirs+c.dirs)%c.dirs;
@@ -129,10 +212,14 @@ struct Pet {
             x=p.x+36*s;y=p.y-10*s;last=p;lastMove=t;
             travel=0;
             turns=direction=0;
+            resetMotion();movedAt=t;riseDuration=0;
         }
+        const double before=t-std::max(movedAt,lastMove);
+        const bool resting=!drag && before>=.30 && t-actionTime>=duration;
+        if(resting && std::hypot(p.x-last.x,p.y-last.y)<=8*dpi)p=last;
         double dx=p.x-last.x,dy=p.y-last.y;
         if(dx||dy){
-            if(t-lastMove>4.4)wake=t;
+            if(resting)startRise(before,t);
             if(t-lastMove>.19 || drag)travel=0;
             lastMove=t;
             // Integrate motion across the shorter samples on high-refresh displays.
@@ -150,45 +237,59 @@ struct Pet {
             }
         }
         last=p;
-        double quiet=t-lastMove;
-        double ax=p.x-x,ay=p.y-y;
-        double dist=std::hypot(ax,ay);
-        double desired=angle;
-        if(dist>6*s)desired=std::atan2(ax,ay/.55);
-        // Turning for a nap must not orbit the stationary pointer.
+        if(!drag && t-wake<riseDuration){
+            drawRise(t,s);
+            return 1./activeHz;
+        }
+        // A mouse event can arrive after a 100 ms sleep timer interval.
+        // Never count the time spent asleep as time spent running.
+        dt=std::min(dt,resting ? 1./activeHz : 1./35);
+        const double pointerQuiet=t-lastMove;
+        double quiet=t-std::max(movedAt,lastMove);
+        const double ax=p.x-x,ay=p.y-y;
         const bool settled=quiet>=.30 && !drag;
+        double desired=angle;
+        if(std::hypot(ax,ay)>6*s)desired=std::atan2(ax,ay/(drag?.55:.42));
         if(settled)desired=-pi/4;
-        angle=std::remainder(angle+std::clamp(std::remainder(desired-angle,tau),-14*dt,14*dt),tau);
-        double gap=(drag?48:36)*s;
-        double tx=p.x-gap*std::sin(angle),ty=p.y-gap*.42*std::cos(angle);
-        tx=std::clamp(tx,area.left+32*s,area.right-32*s);
-        ty=std::clamp(ty,area.top+80*s,area.bottom-12*s);
-        if(settled){tx=x;ty=y;}
-        double speed=std::hypot(tx-x,ty-y)/s;
-        double follow=1-std::exp(-dt*(drag?28:15));
-        x+=(tx-x)*follow;y+=(ty-y)*follow;
-        if(speed<.3){x=tx;y=ty;}
+        const double turn=std::remainder(desired-angle,tau);
+        const double turnLimit=(drag?14.:17.)*dt;
+        angle=std::remainder(angle+std::clamp(turn,-turnLimit,turnLimit),tau);
+        // The stand-off point is based on the approach line, independent
+        // of the gradual rotation of the drawing.
+        const double face=drag?angle:desired, gap=(drag?48:36)*s;
+        const double tx=std::clamp(p.x-gap*std::sin(face),area.left+32*s,area.right-32*s);
+        const double ty=std::clamp(p.y-gap*.42*std::cos(face),area.top+80*s,area.bottom-12*s);
         Clip clip=black_idle;
         double progress=std::fmod(t/4,1.),hz=activeHz;
+        if(!drag && !settled){
+            const double travelSpeed=pursue(tx,ty,dt,turn);
+            stepGait(travelSpeed/s,dt);
+            if(travelSpeed>0 || gaitIndex>0){
+                movedAt=t;
+                quiet=0;
+            }
+        }
         if(drag){
             clip=black_stretch;
             // Use the cat's actual travel per second, independent of DPI
             // and refresh rate, instead of using the distance to the target.
-            const double velocity=speed*follow/dt;
-            if(quiet<.07 || velocity>30){
-                const double cadence=1.45+3.1*velocity/(velocity+480.);
-                pushPhase=std::fmod(pushPhase+dt*cadence,1.);
+            const double follow=1-std::exp(-dt*28);
+            const double velocity=std::hypot(tx-x,ty-y)*follow/(s*dt);
+            x+=(tx-x)*follow;y+=(ty-y)*follow;
+            if(pointerQuiet<.07 || velocity>30){
+                const double pushCadence=1.45+3.1*velocity/(velocity+480.);
+                pushPhase=std::fmod(pushPhase+dt*pushCadence,1.);
             }else{
                 // Finish the current half step before stopping on both paws.
                 const double plant=std::ceil(pushPhase*2.)*.5;
                 pushPhase=std::fmod(std::min(plant,pushPhase+dt*3.),1.);
-                if(quiet>.30)hz=15;
+                if(pointerQuiet>.30)hz=15;
             }
             progress=pushPhase;
         }else if(t-actionTime<duration){
             clip=action;progress=(t-actionTime)/duration;
-        }else if(t-wake<.32 && speed<45){
-            clip=black_wake;progress=(t-wake)/.32;
+        }else if(gaitIndex){
+            clip=strideClip();progress=phase;
         }else if(quiet>=4.4){
             clip=black_sleep;progress=std::fmod((quiet-4.4)/3.6,1.);hz=10;
         }else if(quiet>=2.3){
@@ -197,10 +298,6 @@ struct Pet {
             clip=black_sit;progress=(quiet-1.1)/4;hz=12;
         }else if(quiet>=.70){
             clip=black_sitDown;progress=(quiet-.70)/.40;hz=60;
-        }else if(speed>2.5){
-            clip=speed>20?black_run:black_walk;
-            phase=std::fmod(phase+dt*(speed>20?2.27:1.39),1.);
-            progress=phase;
         }else if(quiet>.55)hz=15;
         int id=frame(clip,angle,progress)+(orange?coatOffset:0);
         cat.show(atlas,id,s/bakeScale,x,y);

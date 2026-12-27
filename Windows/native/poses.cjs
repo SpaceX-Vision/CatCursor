@@ -24,7 +24,39 @@ function ease(t) {
     return t * t * (3 - 2 * t);
 }
 
+// Walk and gallop have different support phases. Align their paw positions
+// on a common stride clock before blending joints (never crossfade images).
+function gallop(t, angle) {
+    const p = clips.run.pose((t + 20 / 48) % 1, angle);
+    for (const side of ['L','R']) {
+        const fore = p['legF'+side], hind = p['legB'+side];
+        fore.z = 17 + (fore.z - 17) * 1.15;
+        hind.z = -17 + (hind.z + 17) * 1.23;
+        fore.y *= 1.07;
+        hind.y *= 1.12;
+    }
+    return p;
+}
+
 function poseAt(key, t, angle) {
+    if (key === 'step')
+        return CatPose.lerp(resting('idle',0,angle),clips.walk.pose(t,angle),0.48);
+    if (key === 'run') return gallop(t,angle);
+    if (key.startsWith('jog')) {
+        const w = Number(key.slice(3)) / 5;
+        const pose = CatPose.lerp(clips.walk.pose(t,angle),gallop(t,angle),w);
+        const feet = [pose.legFL,pose.legFR,pose.legBL,pose.legBR];
+        // Keep a stance foot grounded until the flight phase of a gallop.
+        const clearance = Math.min(...feet.map(f=>f.y)) * (1 - ease((w-.55)/.45));
+        for (const f of feet) f.y -= clearance;
+        return pose;
+    }
+    if (key === 'wake') {
+        // Lift the head once and unfold onto the paws, omitting the long
+        // full-body stretch that made a small movement look like a pounce.
+        const up = clips.wake.pose(Math.min(t * .64,.31),angle);
+        return CatPose.lerp(up, resting('idle',0,angle),ease((t-.18)/.82));
+    }
     if (key === 'sit' || key === 'idle' || key === 'sleep')
         return resting(key, t, angle);
 
