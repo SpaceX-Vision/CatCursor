@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <shellscalingapi.h>
+#include <wtsapi32.h>
 #include <chrono>
 #include <string>
 #include <fstream>
@@ -159,6 +160,7 @@ struct App {
         }else{
             pet.screen=nullptr;dirty=true;
         }
+        ccLog(paused?L"paused":L"resumed");
     }
     void menu(){
         HMENU m=CreatePopupMenu();
@@ -207,13 +209,22 @@ struct App {
             if(msg==WM_INPUT)self->input(reinterpret_cast<HRAWINPUT>(lp));
             if(msg==WM_DISPLAYCHANGE || (msg==WM_DPICHANGED && w==self->control))
                 self->pet.screen=nullptr;
+            if(msg==WM_WTSSESSION_CHANGE){
+                if(wp==WTS_SESSION_LOCK)ccLog(L"session locked");
+                if(wp==WTS_SESSION_UNLOCK)self->wakeUp(L"session unlock");
+            }
+            if(msg==WM_POWERBROADCAST && (wp==PBT_APMRESUMEAUTOMATIC||wp==PBT_APMRESUMESUSPEND))
+                self->wakeUp(L"power resume");
             if(msg==WM_APP+1){
                 if(lp==WM_RBUTTONUP)self->menu();
                 if(lp==WM_LBUTTONDBLCLK)self->pause();
             }
             if(msg==self->taskbar&&!self->benchmark)Shell_NotifyIcon(NIM_ADD,&self->tray);
-            if(msg==WM_CLOSE||msg==WM_ENDSESSION){self->quit=true;return 0;}
-        }catch(...){self->failed=self->quit=true;}
+            if(msg==WM_CLOSE||msg==WM_ENDSESSION){
+                ccLog(msg==WM_CLOSE?L"quit: WM_CLOSE":L"quit: WM_ENDSESSION");
+                self->quit=true;return 0;
+            }
+        }catch(...){ccLog(L"exception in window proc msg=0x%04X",msg);self->failed=self->quit=true;}
         return DefWindowProc(w,msg,wp,lp);
     }
     void init(HINSTANCE instance){
@@ -239,7 +250,10 @@ struct App {
         prefs=std::wstring(folder)+L"\\CatCursor";
         CreateDirectory(prefs.c_str(),nullptr);prefs+=L"\\preferences.txt";
         settings(false);
+        ccLog(L"start: args=[%ls]",GetCommandLineW());
         if(benchmark)return;
+        if(!WTSRegisterSessionNotification(control,NOTIFY_FOR_THIS_SESSION))
+            ccLog(L"WTSRegisterSessionNotification failed err=%lu",GetLastError());
         laser.init();
         RAWINPUTDEVICE mouse{1,2,RIDEV_INPUTSINK,control};
         check(RegisterRawInputDevices(&mouse,1,sizeof(mouse))!=FALSE);
@@ -250,10 +264,26 @@ struct App {
         check(Shell_NotifyIcon(NIM_ADD,&tray)!=FALSE);
     }
     ~App(){
+        ccLog(L"exit: destructor, restoring cursor");
         laser.set(0);
         if(tray.hWnd)Shell_NotifyIcon(NIM_DELETE,&tray);
         if(timer)CloseHandle(timer);
         for(auto w:{pet.cat.hwnd,pet.yarn.hwnd,control})if(w)DestroyWindow(w);
+    }
+    // After a session unlock or a resume from sleep the desktop may have
+    // reloaded the default cursor scheme and a layered window's content may
+    // be gone, so reinstall the laser cursors, re-assert topmost (it is a
+    // one-shot style at creation) and force both layers to be pushed again
+    // (Layer::show does UpdateLayeredWindow + ShowWindow once last == -1).
+    void wakeUp(const wchar_t* why){
+        pet.screen=nullptr;dirty=true;
+        if(!paused){
+            pet.cat.last=-1;pet.yarn.last=-1;
+            laser.reapply();
+            for(HWND w:{pet.cat.hwnd,pet.yarn.hwnd})
+                if(w)SetWindowPos(w,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        }
+        ccLog(L"wake (%ls)",why);
     }
     void run(){
         double last=-1,deadline=0,armed=-1,report=0,shortest=1;
@@ -311,8 +341,10 @@ struct App {
             }else armed=-1;
             DWORD result=MsgWaitForMultipleObjectsEx(count,waits,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
             if(result==WAIT_OBJECT_0)armed=-1;
+            if(!benchmark && result==WAIT_OBJECT_0+1)ccLog(L"guard process exited unexpectedly");
             check(result!=WAIT_FAILED && (benchmark || result!=WAIT_OBJECT_0+1));
         }
+        ccLog(L"main loop finished: quit=%d failed=%d",quit?1:0,failed?1:0);
         check(!failed);
     }
 };
@@ -330,7 +362,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
         app.init(instance);app.run();
     }catch(...){
         code=1;
+        ccLog(L"fatal: exception escaped main loop");
         if(!*args)MessageBox(nullptr,L"猫猫光标运行失败，已尝试恢复系统指针。",L"猫猫光标",MB_ICONERROR);
     }
+    ccLog(L"process exit code=%d",code);
     CoUninitialize();CloseHandle(single);return code;
 }

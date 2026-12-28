@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdio>
+#include "log.h"
 
 inline bool restoreScheme(){return SystemParametersInfo(SPI_SETCURSORS,0,nullptr,0)!=FALSE;}
 
@@ -8,8 +9,19 @@ inline bool restoreScheme(){return SystemParametersInfo(SPI_SETCURSORS,0,nullptr
 inline int guardMain(const wchar_t* args){
     HANDLE parent=nullptr,active=nullptr;
     if(swscanf_s(args,L"--guard %p %p",&parent,&active)!=2) return 1;
-    if(WaitForSingleObject(parent,INFINITE)==WAIT_OBJECT_0 &&
-       WaitForSingleObject(active,0)==WAIT_OBJECT_0) restoreScheme();
+    ccLog(L"guard: watching parent");
+    if(WaitForSingleObject(parent,INFINITE)==WAIT_OBJECT_0){
+        if(WaitForSingleObject(active,0)==WAIT_OBJECT_0){
+            // The main process was killed without cleaning up (no ~App and no
+            // catch path), so the laser cursors are still installed.
+            bool ok=false;
+            for(int i=0;i<5&&!ok;i++){
+                ok=restoreScheme();
+                if(!ok)Sleep(200);
+            }
+            ccLog(L"guard: parent died while laser active, restore %ls",ok?L"ok":L"FAILED");
+        }else ccLog(L"guard: parent exited cleanly");
+    }
     return 0;
 }
 struct Laser {
@@ -50,7 +62,11 @@ struct Laser {
         swprintf_s(cmd,L"\"%s\" --guard %p %p",exe,parent,active);
         STARTUPINFO si{};si.cb=sizeof(si);
         PROCESS_INFORMATION pi{};
-        BOOL ok=CreateProcess(exe,cmd,nullptr,nullptr,TRUE,0,nullptr,nullptr,&si,&pi);
+        BOOL ok=CreateProcess(exe,cmd,nullptr,nullptr,TRUE,CREATE_BREAKAWAY_FROM_JOB,nullptr,nullptr,&si,&pi);
+        // Prefer a guard outside our job object so a job-wide kill cannot take
+        // the cursor restorer down together with the main process. Fall back
+        // when the job does not allow breakaway.
+        if(!ok) ok=CreateProcess(exe,cmd,nullptr,nullptr,TRUE,0,nullptr,nullptr,&si,&pi);
         CloseHandle(parent);check(ok!=FALSE);
         CloseHandle(pi.hThread);guard=pi.hProcess;
     }
@@ -58,14 +74,21 @@ struct Laser {
         if(mode==target)return;
         if(!target){
             if(restoreScheme()){ResetEvent(active);mode=0;}
+            else ccLog(L"laser: restore scheme failed err=%lu",GetLastError());
             return;
         }
         SetEvent(active);mode=target;
         for(int id:{32512,32513,32514,32515,32516,32642,32643,32644,32645,32646,32648,32649,32650,32651}){
             HCURSOR c=CopyCursor(target==2?blank:dot);
-            check(c && SetSystemCursor(c,id));
+            if(!c||!SetSystemCursor(c,id)){
+                ccLog(L"laser: SetSystemCursor failed id=%d err=%lu",id,GetLastError());
+                check(false);
+            }
         }
     }
+    // Re-apply the current cursor set: Windows may reload the default scheme
+    // while locked or across sleep, which silently drops our replacements.
+    void reapply(){if(mode>0){int m=mode;mode=-1;set(m);}}
     ~Laser(){
         set(0);
         if(dot)DestroyCursor(dot);
