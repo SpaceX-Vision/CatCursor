@@ -67,6 +67,14 @@ clip('ball',1,32,(_,f,n)=>{
     b.tail.forEach((p,i)=>{p.x=i*3.4;p.z=7*Math.sin(i*.62+tau*f/n)});
     capture(g=>yarn.draw(g));
 });
+// Same roll, mirrored about the anchor so the loose tail trails away from the
+// pointer when the ball is pushed from its right-hand side.
+clip('ballFlip',1,32,(_,f,n)=>{
+    yarn.carry(b.x+tau*b.r/n,0,1/60);
+    b.x=0;
+    b.tail.forEach((p,i)=>{p.x=i*3.4;p.z=7*Math.sin(i*.62+tau*f/n)});
+    capture(g=>{g.save();g.scale(-1,1);yarn.draw(g);g.restore();});
+});
 let offset=table.length*24;
 const bytes=Buffer.alloc(offset);
 table.forEach((row,i)=>{

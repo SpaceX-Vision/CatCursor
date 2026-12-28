@@ -18,12 +18,12 @@ inline int guardMain(const wchar_t* args){
 }
 struct Laser {
     HANDLE active=nullptr,guard=nullptr;
-    HCURSOR dot=nullptr,blank=nullptr;
+    HCURSOR dot=nullptr;
     HCURSOR shapes[cursors::SHAPE_COUNT]{};
     bool adaptive=true;
     int mode=0;
     // All cursor bitmaps are built from the same rasterizer as the preview sheet.
-    static HCURSOR fromPixels(const uint32_t* pixels,int n,bool hidden){
+    static HCURSOR fromPixels(const uint32_t* pixels,int n){
         BITMAPINFO bi{};
         bi.bmiHeader={sizeof(BITMAPINFOHEADER),n,-n,1,32,BI_RGB};
         void* data=nullptr;
@@ -32,7 +32,7 @@ struct Laser {
         check(color && mask);
         auto dc=CreateCompatibleDC(nullptr);
         auto old=SelectObject(dc,mask);
-        PatBlt(dc,0,0,n,n,hidden?WHITENESS:BLACKNESS);
+        PatBlt(dc,0,0,n,n,BLACKNESS);
         SelectObject(dc,old);DeleteDC(dc);
         memcpy(data,pixels,size_t(n)*n*4);
         ICONINFO icon{FALSE,DWORD(n/2),DWORD(n/2),mask,color};
@@ -40,20 +40,20 @@ struct Laser {
         DeleteObject(color);DeleteObject(mask);check(c!=nullptr);
         return c;
     }
-    HCURSOR make(bool hidden){
+    HCURSOR make(){
         int n=GetSystemMetrics(SM_CXCURSOR);
         std::vector<uint32_t> pixels(size_t(n)*n,0);
-        if(!hidden) cursors::rasterize(cursors::DOT,n,pixels.data());
-        return fromPixels(pixels.data(),n,hidden);
+        cursors::rasterize(cursors::DOT,n,pixels.data());
+        return fromPixels(pixels.data(),n);
     }
     HCURSOR makeShape(cursors::Shape shape){
         int n=GetSystemMetrics(SM_CXCURSOR);
         std::vector<uint32_t> pixels(size_t(n)*n,0);
         cursors::rasterize(shape,n,pixels.data());
-        return fromPixels(pixels.data(),n,false);
+        return fromPixels(pixels.data(),n);
     }
     void init(){
-        dot=make(false);blank=make(true);
+        dot=make();
         for(int i=1;i<cursors::SHAPE_COUNT;i++) shapes[i]=makeShape(cursors::Shape(i));
         SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
         active=CreateEvent(&sa,TRUE,FALSE,nullptr);
@@ -90,7 +90,7 @@ struct Laser {
         }
         SetEvent(active);mode=target;
         for(int id:{32512,32513,32514,32515,32516,32642,32643,32644,32645,32646,32648,32649,32650,32651}){
-            HCURSOR c=CopyCursor(target==2?blank:cursorFor(id));
+HCURSOR c=CopyCursor(cursorFor(id));
             check(c && SetSystemCursor(c,id));
         }
     }
@@ -102,7 +102,6 @@ struct Laser {
     ~Laser(){
         set(0);
         if(dot)DestroyCursor(dot);
-        if(blank)DestroyCursor(blank);
         for(auto c:shapes) if(c) DestroyCursor(c);
         if(guard)CloseHandle(guard);
         if(active)CloseHandle(active);

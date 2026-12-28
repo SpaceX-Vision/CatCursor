@@ -24,7 +24,7 @@ struct Pet {
     double lastTurn=-10;
     int direction=0,turns=0;
     int size=78;
-    bool orange=false,drag=false,shapes=true;
+    bool orange=false,drag=false,shapes=true,flipped=false;
     POINT last{};
     Clip action{};
     double duration=0;
@@ -78,8 +78,21 @@ struct Pet {
         if(dist>6*s)desired=std::atan2(ax,ay/.55);
         if(quiet>.35&&!drag)desired=-pi/4;
         angle=std::remainder(angle+std::clamp(std::remainder(desired-angle,tau),-14*dt,14*dt),tau);
-        double gap=(drag?48:36)*s;
-        double tx=p.x-gap*std::sin(angle),ty=p.y-gap*.42*std::cos(angle);
+        // While dragging, the pointer keeps its real cursor shape (the I-beam
+        // when selecting text), so the yarn ball no longer sits on the pointer.
+        // The ball disc (radius 20.4 rig units, centre 15.75 units above the
+        // sprite anchor) is pushed back along the pointer-to-cat axis until it
+        // clears the same 12 logical px pointer circle that resting frames keep
+        // clear, and the cat keeps its original 48-unit reach behind the ball.
+        // The cat-to-ball spacing keeps the original elliptical (0.42) squash;
+        // only the ball's offset from the pointer is measured as true distance.
+        double ex=std::sin(angle),ey=.42*std::cos(angle),el=std::hypot(ex,ey);
+        double nx=ex/el,ny=ey/el;
+        double ballDist=drag?(20.4*s+12*dpi+1.5):0;
+        double bcx=p.x-ballDist*nx,bcy=p.y-ballDist*ny;
+        double gap=drag?0:36*s;
+        double tx=drag?bcx-48*s*ex:p.x-gap*ex;
+        double ty=drag?bcy-48*s*ey:p.y-gap*ey;
         tx=std::clamp(tx,area.left+32*s,area.right-32*s);
         // Paw swipes, rolling, spinning and dragging keep the original close
         // hover; resting/travelling frames keep the pointer circle (12 logical
@@ -142,14 +155,24 @@ struct Pet {
             if(drag){
                 vx=std::clamp(.65*vx+.35*dx/dt,-1100*s,1100*s);
                 vy=std::clamp(.65*vy+.35*dy/dt,-1100*s,1100*s);
-                ballX=p.x;ballY=p.y+16*s;
+                // Mirror the ball sprite when the ball sits to the pointer's
+                // left so its loose tail trails away from the pointer instead
+                // of curling into the clearance circle. The dead band is kept
+                // to ~4.6 degrees: measured against the baked frames, the
+                // wrong mirror still keeps >= 12 px at sin <= 0.1 but dips to
+                // 11.1 px by sin 0.17.
+                if(std::sin(angle)>.08)flipped=true;
+                else if(std::sin(angle)<-.08)flipped=false;
+                // Sprite anchor is the bottom-centre of the 20.4-unit disc;
+                // its centre sits 15.75 units above the anchor.
+                ballX=bcx;ballY=bcy+15.75*s;
             }else{
                 vx*=std::exp(-5*dt);vy*=std::exp(-5*dt);
                 ballX+=vx*dt;ballY+=vy*dt;
             }
             spin=std::fmod(spin+std::hypot(vx,vy)*dt/(tau*17*s),1.);
-            int alpha=drag?179:int(179*std::min(1.,(.9-t+released)*2));
-            yarn.show(atlas,frame(ball,0,spin),s/2,ballX,ballY,alpha);
+            int alpha=drag?255:int(255*std::min(1.,(.9-t+released)*2));
+            yarn.show(atlas,frame(flipped?ballFlip:ball,0,spin),s/2,ballX,ballY,alpha);
             hz=60;
         }else yarn.hide();
         return 1/hz;
@@ -328,7 +351,7 @@ struct App {
                     }
                     double dt=std::clamp(t-last,.001,.1);
                     double period=pet.render(p,t,dt);
-                    if(!benchmark)laser.set(pet.drag?2:1);
+                    if(!benchmark)laser.set(1);
                     if(total)shortest=std::min(shortest,t-last);
                     ++total;++frames;last=t;deadline=t+std::max(interval,period);
                     if(!benchmark&&t-report>=2){
