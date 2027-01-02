@@ -124,6 +124,7 @@ struct Pet {
   static let all = [
     Pet("black", "黑猫", "Black Cat", "meow", 4, "mew", "purr"),
     Pet("orange", "橘猫", "Orange Cat", "meow", 4, "mew", "purr"),
+    Pet("calico", "三花猫", "Calico Cat", "meow", 4, "mew", "purr"),
     Pet("dog", "棕色小狗", "Brown Dog", "bark", 4, "boof", "pant"),
     Pet("pug", "巴哥犬", "Pug", "arf", 3, "boof", "pant"),
     Pet("dachshund", "腊肠犬", "Dachshund", "ruff", 3, "boof", "pant"),
